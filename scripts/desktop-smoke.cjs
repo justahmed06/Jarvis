@@ -9,11 +9,23 @@ app.setPath('userData', profile);
 const origin = 'jarvis://desktop/index.html';
 const created = new Promise((resolve) => app.once('browser-window-created', (_event, window) => resolve(window)));
 const displayMediaHandlers = new WeakMap();
+const permissionChecks = new WeakMap();
+const permissionRequests = new WeakMap();
 app.on('session-created', (desktopSession) => {
   const register = desktopSession.setDisplayMediaRequestHandler.bind(desktopSession);
   desktopSession.setDisplayMediaRequestHandler = (handler, options) => {
     displayMediaHandlers.set(desktopSession, handler);
     return register(handler, options);
+  };
+  const check = desktopSession.setPermissionCheckHandler.bind(desktopSession);
+  desktopSession.setPermissionCheckHandler = (handler) => {
+    permissionChecks.set(desktopSession, handler);
+    return check(handler);
+  };
+  const request = desktopSession.setPermissionRequestHandler.bind(desktopSession);
+  desktopSession.setPermissionRequestHandler = (handler) => {
+    permissionRequests.set(desktopSession, handler);
+    return request(handler);
   };
 });
 const timeout = setTimeout(() => {
@@ -42,11 +54,19 @@ async function smoke() {
   assert.equal(await contents.executeJavaScript(`
     window.jarvisDesktop.sendVoiceAudio(1, new Uint8Array(2)).then(() => false, e => e.message.includes('request denied'))
   `), true);
+  const micRequest = { isMainFrame: true, requestingUrl: origin };
+  const checkPermission = permissionChecks.get(contents.session);
+  const requestPermission = permissionRequests.get(contents.session);
+  assert.equal(checkPermission(contents, 'media', 'jarvis://desktop', { ...micRequest, mediaType: 'audio' }), false);
+  const idleGrants = [];
+  requestPermission(contents, 'media', (grant) => idleGrants.push(grant), { ...micRequest, mediaTypes: ['audio'] });
+  assert.deepEqual(idleGrants, [false], 'Microphone permission must be denied before Start');
   const idleMicResult = await contents.executeJavaScript(`navigator.mediaDevices.getUserMedia({ audio: true }).then(
     stream => { stream.getTracks().forEach(track => track.stop()); return 'granted'; },
     error => error.name
   )`);
-  assert.equal(idleMicResult, 'NotAllowedError', 'Microphone access must be denied before Start');
+  // A hosted runner without a microphone can reject before reaching the permission handler.
+  assert.ok(['NotAllowedError', 'NotFoundError'].includes(idleMicResult), `Unexpected microphone result: ${idleMicResult}`);
   const workletName = readdirSync(path.join(__dirname, '../dist/desktop-renderer/assets'))
     .find((name) => /^capture\.worklet-.+\.js$/.test(name));
   assert.ok(workletName, 'The microphone worklet must be built');
