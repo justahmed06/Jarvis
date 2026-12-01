@@ -2,7 +2,7 @@
 
 ## Windows desktop foundation
 
-From Windows x64 with Node 24.13 or a compatible newer Node 24 release, run `npm ci` and `npm run desktop`. The native Command Center displays the provider session status. The screenshot planner, task and note flows run through the browser commands below. Use those commands in a trusted development environment. The historical backend listens on all interfaces.
+From Windows x64 with Node 24.13 or a compatible newer Node 24 release, run `npm ci` and `npm run desktop`. The native Command Center includes a supervised Gemini Live voice test. Follow the [voice test procedure](docs/GEMINI_LIVE_FEASIBILITY.md) to configure it and verify it on your laptop. The screenshot planner, task and note flows run through the browser commands below. Use those commands in a trusted development environment. The historical backend listens on all interfaces.
 
 Run `npm run typecheck`, `npm test`, `npm run build`, `npm run build:desktop` and `npm run test:desktop` to reproduce the Windows checks. The desktop smoke opens the actual Command Center and quits it automatically.
 

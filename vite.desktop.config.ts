@@ -7,6 +7,7 @@ export default defineConfig({
   publicDir: false,
   plugins: [react()],
   build: {
+    assetsInlineLimit: 0,
     outDir: fileURLToPath(new URL('./dist/desktop-renderer', import.meta.url)),
     emptyOutDir: true,
   },

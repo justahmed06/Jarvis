@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync, readdirSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { app, BrowserWindow } = require('electron');
@@ -32,8 +32,38 @@ async function smoke() {
   assert.equal(contents.getLastWebPreferences().contextIsolation, true);
   assert.equal(contents.getLastWebPreferences().nodeIntegration, false);
   assert.deepEqual(await contents.executeJavaScript('[typeof require, typeof process]'), ['undefined', 'undefined']);
-  assert.deepEqual(await contents.executeJavaScript('Object.keys(window.jarvisDesktop)'), ['getSessionStatus']);
-  assert.deepEqual(await contents.executeJavaScript('window.jarvisDesktop.getSessionStatus()'), { provider: 'disconnected' });
+  assert.deepEqual(await contents.executeJavaScript('Object.keys(window.jarvisDesktop)'), [
+    'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
+  ]);
+  const initialStatus = await contents.executeJavaScript('window.jarvisDesktop.getSessionStatus()');
+  assert.deepEqual(Object.keys(initialStatus).sort(), ['id', 'interruptions', 'model', 'muted', 'provider', 'turns']);
+  assert.equal(initialStatus.provider, 'disconnected');
+  assert.equal(initialStatus.muted, true);
+  assert.equal(await contents.executeJavaScript(`
+    window.jarvisDesktop.sendVoiceAudio(1, new Uint8Array(2)).then(() => false, e => e.message.includes('request denied'))
+  `), true);
+  const idleMicResult = await contents.executeJavaScript(`navigator.mediaDevices.getUserMedia({ audio: true }).then(
+    stream => { stream.getTracks().forEach(track => track.stop()); return 'granted'; },
+    error => error.name
+  )`);
+  assert.equal(idleMicResult, 'NotAllowedError', 'Microphone access must be denied before Start');
+  const workletName = readdirSync(path.join(__dirname, '../dist/desktop-renderer/assets'))
+    .find((name) => /^capture\.worklet-.+\.js$/.test(name));
+  assert.ok(workletName, 'The microphone worklet must be built');
+  assert.equal(await contents.executeJavaScript(`(async () => {
+    const context = new OfflineAudioContext(1, 1280, 16000);
+    await context.audioWorklet.addModule(${JSON.stringify('/assets/' + workletName)});
+    const node = new AudioWorkletNode(context, 'voice-capture');
+    const tone = context.createOscillator();
+    tone.connect(node);
+    node.connect(context.destination);
+    const captured = new Promise(resolve => { node.port.onmessage = ({ data }) => {
+      resolve(data.samples.length === 640 && data.epoch === 0 && data.samples.some(value => Math.abs(value) > 0.5));
+    }; });
+    tone.start();
+    await context.startRendering();
+    return captured;
+  })()`), true);
   assert.equal(await contents.executeJavaScript(`new Promise((resolve) => {
     const check = () => {
       if (document.querySelector('[role=status]')?.textContent === 'Provider disconnected') resolve(true);
@@ -90,11 +120,14 @@ async function smoke() {
     assert.equal(await otherWindow.webContents.executeJavaScript(`
       window.jarvisDesktop.getSessionStatus().then(() => false, e => e.message.includes('request denied'))
     `), true);
+    assert.equal(await otherWindow.webContents.executeJavaScript(`
+      window.jarvisDesktop.startVoice().then(() => false, e => e.message.includes('request denied'))
+    `), true);
   } finally {
     otherWindow.destroy();
   }
   clearTimeout(timeout);
-  console.log('Desktop smoke passed: isolated renderer, status IPC, denied payload and sender, denied display capture, blocked navigation and popups');
+  console.log('Desktop smoke passed: isolated renderer, voice IPC validation, idle microphone denied, display capture denied, navigation and popups blocked');
   window.close();
 }
 
