@@ -102,7 +102,7 @@ export class LiveVoiceSession {
     if (!content || this.status.provider !== 'live') return;
     if (content.interrupted) {
       run.discardTurn = true;
-      this.clearPlayback();
+      this.clearPlayback('barge-in');
       this.update({ interruptions: this.status.interruptions + 1 });
     }
     if (!run.discardTurn) {
@@ -120,6 +120,7 @@ export class LiveVoiceSession {
     if (content.turnComplete) {
       run.discardTurn = false;
       run.outputInProgress = false;
+      this.emit({ type: 'turn-ended', id: this.status.id });
       this.update({ turns: this.status.turns + 1 });
     }
   }
@@ -155,7 +156,7 @@ export class LiveVoiceSession {
   interrupt(id: number) {
     if (id !== this.status.id || !this.run || this.status.provider !== 'live') return;
     if (this.run.outputInProgress) this.run.discardTurn = true;
-    this.clearPlayback();
+    this.clearPlayback('manual');
   }
 
   stop(id = this.status.id) {
@@ -169,7 +170,7 @@ export class LiveVoiceSession {
       clearTimeout(run.timer);
       try { run.session?.close(); } catch { /* The socket may already be closed. */ }
     }
-    this.clearPlayback();
+    this.clearPlayback('session-ended');
     this.update({ provider, muted: true, message });
   }
 
@@ -177,7 +178,9 @@ export class LiveVoiceSession {
     if (this.run === run) this.finish('error', message);
   }
 
-  private clearPlayback() { this.emit({ type: 'clear', id: this.status.id }); }
+  private clearPlayback(reason: Extract<VoiceEvent, { type: 'clear' }>['reason']) {
+    this.emit({ type: 'clear', id: this.status.id, reason });
+  }
 
   private update(status: Partial<DesktopSessionStatus>) {
     this.status = { ...this.status, ...status };

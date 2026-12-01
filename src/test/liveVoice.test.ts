@@ -70,7 +70,9 @@ describe('Gemini Live voice session', () => {
     receive({ turnComplete: true });
     receive(audio);
     const media = events.filter((event) => event.type !== 'status');
-    expect(media.map((event) => event.type)).toEqual(['audio', 'clear', 'audio', 'clear', 'audio']);
+    expect(media.map((event) => event.type === 'clear' ? event.reason : event.type)).toEqual([
+      'audio', 'barge-in', 'turn-ended', 'audio', 'manual', 'turn-ended', 'audio',
+    ]);
     expect(session.snapshot().interruptions).toBe(1);
     session.stop();
   });

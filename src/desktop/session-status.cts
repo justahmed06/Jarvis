@@ -11,7 +11,8 @@ export interface DesktopSessionStatus {
 export type VoiceEvent =
   | { type: 'status'; status: DesktopSessionStatus }
   | { type: 'audio'; id: number; pcm: Uint8Array }
-  | { type: 'clear'; id: number };
+  | { type: 'turn-ended'; id: number }
+  | { type: 'clear'; id: number; reason: 'barge-in' | 'manual' | 'session-ended' };
 
 export interface JarvisDesktop {
   getSessionStatus(): Promise<DesktopSessionStatus>;

@@ -5,19 +5,21 @@ import { VoiceAudio } from './audio.js';
 import '../../client/index.css';
 import './shell.css';
 
-type Run = { audio: VoiceAudio; id?: number; captureStarted: boolean };
+type Run = { audio: VoiceAudio; id?: number; captureStarted: boolean; interruptPending: boolean };
 
 function CommandCenter() {
   const [status, setStatus] = useState<DesktopSessionStatus>();
   const [problem, setProblem] = useState('');
   const [starting, setStarting] = useState(false);
   const [micReady, setMicReady] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<ReturnType<VoiceAudio['diagnostics']>>();
   const current = useRef<Run | undefined>(undefined);
   const bridge = window.jarvisDesktop;
 
   function release() {
     const run = current.current;
     current.current = undefined;
+    if (run) setDiagnostics(run.audio.diagnostics());
     run?.audio.close();
     setMicReady(false);
     setStarting(false);
@@ -56,8 +58,16 @@ function CommandCenter() {
           }
         }
       } else if (run && run.id === event.id) {
-        if (event.type === 'clear') run.audio.clear();
-        else run.audio.play(event.pcm);
+        if (event.type === 'clear') {
+          run.audio.clear();
+          if (event.reason === 'manual') run.interruptPending = false;
+          setDiagnostics(run.audio.diagnostics());
+        } else if (event.type === 'turn-ended') {
+          run.audio.finishTurn();
+          setDiagnostics(run.audio.diagnostics());
+        } else if (!run.interruptPending) {
+          run.audio.play(event.pcm);
+        }
       }
     });
     void bridge.getSessionStatus().then(
@@ -78,13 +88,15 @@ function CommandCenter() {
     if (!bridge || current.current) return;
     setProblem('');
     setStarting(true);
+    let run: Run | undefined;
     try {
-      const run: Run = { audio: new VoiceAudio(), captureStarted: false };
+      run = { audio: new VoiceAudio(), captureStarted: false, interruptPending: false };
       current.current = run;
+      setDiagnostics(run.audio.diagnostics());
       await run.audio.resume();
       if (current.current === run) await bridge.startVoice();
     } catch {
-      stop('Could not start the voice test. Check your default playback device and try again.');
+      if (current.current === run) stop('Could not start the voice test. Check your default playback device and try again.');
     }
   }
 
@@ -102,6 +114,13 @@ function CommandCenter() {
   }
 
   const connected = status?.provider === 'live';
+  useEffect(() => {
+    if (!connected) return;
+    const timer = setInterval(() => {
+      if (current.current) setDiagnostics(current.current.audio.diagnostics());
+    }, 500);
+    return () => clearInterval(timer);
+  }, [connected]);
   const active = starting || status?.provider === 'connecting' || connected;
   const label = status ? {
     disconnected: 'Provider disconnected',
@@ -124,11 +143,20 @@ function CommandCenter() {
           {status?.muted ? 'Unmute' : 'Mute'}
         </button>
         <button className="btn btn-secondary" disabled={!connected} onClick={() => {
-          current.current?.audio.clear();
-          if (status) void bridge?.interruptVoice(status.id).catch(() => stop('Could not cancel playback. The voice test stopped.'));
+          const run = current.current;
+          if (!run || !status || run.interruptPending) return;
+          run.interruptPending = true;
+          run.audio.clear();
+          void bridge?.interruptVoice(status.id).catch(() => stop('Could not cancel playback. The voice test stopped.'));
         }}>Interrupt playback</button>
         <button className="btn btn-secondary" disabled={!active} onClick={() => stop()}>Stop</button>
       </div>
+      {diagnostics && <details className="desktop-status">
+        <summary>Audio diagnostics</summary>
+        <p>Playback underruns {diagnostics.underruns}. Longest underrun {diagnostics.longestGapMs} ms. Peak queued audio {diagnostics.peakQueuedMs} ms.</p>
+        <p>Overflowed turns {diagnostics.overflowTurns}. Dropped playback chunks {diagnostics.droppedChunks}. Dropped microphone frames {diagnostics.droppedMicFrames}.</p>
+      </details>}
+      {!!diagnostics?.overflowTurns && <p role="status">Playback reached its queue limit and shortened a reply. Ask for a shorter answer or interrupt playback.</p>}
     </main>
   );
 }

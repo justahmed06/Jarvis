@@ -1,21 +1,25 @@
 import workletUrl from './capture.worklet.js?url';
 import { decodePcm16, encodePcm16 } from './pcm.js';
+import { PlaybackTimeline } from './playback-timeline.js';
 
 export class VoiceAudio {
-  private context = new AudioContext({ sampleRate: 16_000 });
+  private playback = new AudioContext({ sampleRate: 24_000 });
+  private input = new AudioContext({ sampleRate: 16_000 });
   private stream?: MediaStream;
   private capture?: AudioWorkletNode;
   private sources = new Set<AudioBufferSourceNode>();
-  private endTime = 0;
+  private timeline = new PlaybackTimeline();
   private closed = false;
   private epoch = 0;
   private muted = false;
+  private droppedMicFrames = 0;
 
   // Call during the Start gesture so Chromium can enable playback.
-  resume() { return this.context.resume(); }
+  resume() { return Promise.all([this.playback.resume(), this.input.resume()]); }
 
   async startCapture(send: (pcm: Uint8Array) => Promise<void>, onEnded: () => void) {
-    await this.context.audioWorklet.addModule(workletUrl);
+    const input = this.input;
+    await input.audioWorklet.addModule(workletUrl);
     if (this.closed) return;
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
@@ -29,10 +33,11 @@ export class VoiceAudio {
     const track = stream.getAudioTracks()[0];
     if (!track) throw new Error('Missing microphone track');
     track.addEventListener('ended', onEnded, { once: true });
-    const capture = new AudioWorkletNode(this.context, 'voice-capture', { channelCount: 1, channelCountMode: 'explicit' });
+    const capture = new AudioWorkletNode(input, 'voice-capture', { channelCount: 1, channelCountMode: 'explicit' });
     this.capture = capture;
     this.mute(this.muted);
-    capture.port.onmessage = ({ data }: MessageEvent<{ samples: Float32Array; epoch: number }>) => {
+    capture.port.onmessage = ({ data }: MessageEvent<{ samples: Float32Array; epoch: number; dropped: number }>) => {
+      this.droppedMicFrames = Math.max(this.droppedMicFrames, data.dropped);
       void (async () => {
         try {
           if (!this.closed && !this.muted && this.epoch === data.epoch) await send(encodePcm16(data.samples));
@@ -44,7 +49,7 @@ export class VoiceAudio {
       })();
     };
     // The processor writes silence to its output and never monitors the microphone.
-    this.context.createMediaStreamSource(stream).connect(capture).connect(this.context.destination);
+    input.createMediaStreamSource(stream).connect(capture).connect(input.destination);
   }
 
   mute(muted: boolean) {
@@ -55,23 +60,25 @@ export class VoiceAudio {
 
   play(pcm: Uint8Array) {
     if (this.closed) return;
-    const now = this.context.currentTime;
-    const duration = pcm.byteLength / 2 / 24_000;
-    // Catch up if buffering grows beyond three seconds.
-    if (Math.max(this.endTime, now) + duration > now + 3) this.clear();
-    const buffer = this.context.createBuffer(1, pcm.byteLength / 2, 24_000);
+    const start = this.timeline.schedule(this.playback.currentTime, pcm.byteLength / 2 / 24_000);
+    if (start === undefined) return;
+    const buffer = this.playback.createBuffer(1, pcm.byteLength / 2, 24_000);
     decodePcm16(pcm, buffer.getChannelData(0));
-    const source = this.context.createBufferSource();
+    const source = this.playback.createBufferSource();
     source.buffer = buffer;
-    source.connect(this.context.destination);
+    source.connect(this.playback.destination);
     this.sources.add(source);
     source.onended = () => {
       source.disconnect();
       this.sources.delete(source);
     };
-    const start = Math.max(this.endTime, now + 0.015);
     source.start(start);
-    this.endTime = start + duration;
+  }
+
+  finishTurn() { this.timeline.finishTurn(); }
+
+  diagnostics() {
+    return { ...this.timeline.snapshot(), droppedMicFrames: this.droppedMicFrames };
   }
 
   clear() {
@@ -80,7 +87,7 @@ export class VoiceAudio {
       source.disconnect();
     }
     this.sources.clear();
-    this.endTime = 0;
+    this.timeline.clear();
   }
 
   close() {
@@ -90,6 +97,7 @@ export class VoiceAudio {
     this.capture?.disconnect();
     this.capture?.port.close();
     this.clear();
-    void this.context.close().catch(() => {});
+    void this.input.close().catch(() => {});
+    void this.playback.close().catch(() => {});
   }
 }
