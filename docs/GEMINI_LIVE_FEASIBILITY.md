@@ -1,0 +1,14 @@
+# Gemini Live microphone-to-speaker feasibility
+
+**Status:** Planned. This milestone has an account and device gate followed by a Jarvis transport and media gate.
+
+## Laptop account and device gate
+
+1. Confirm the Google project, access to `gemini-3.8-live`, the project's tier and consent to send test audio. Use a free-tier project where eligible, or obtain expenditure authorization for paid usage. Use a nonsensitive phrase such as “Which number comes after forty-one? Say it aloud.” Google's unpaid service terms prohibit personal, sensitive or confidential information. [Models](https://aistudio.google.com/docs/models/gemini-3.8-live) · [Pricing](https://aistudio.google.com/docs/pricing) · [Unpaid service terms](https://aistudio.google.com/docs/terms#data-use-unpaid)
+2. On the EliteBook, open the AI Studio Live test, choose the model, keep camera and screen share off, and grant microphone access for the session. Speak the phrase and hear the response. Ask for a longer answer, interrupt with “Stop. Say forty-two,” and listen for stale playback. Disconnect and verify that the browser and Windows microphone indicators clear. This run verifies the account and hardware path through AI Studio. [Live API](https://aistudio.google.com/docs/live-api)
+
+## Smallest Jarvis integration gate
+
+Keep the probe out of the release entry point. Use one temporary session and one device in and out. Read a restricted key from a local credential input under the approved project. Main connects using the existing SDK, explicit `v1beta`, `gemini-3.8-live` and `AUDIO`. Wait for setup acknowledgement before streaming. Use one sandboxed media owner with an explicit Start/Stop control, one microphone audio track and one playback graph. Resample to mono PCM16 little-endian at 16 kHz, send audio in short bounded frames, and play 24 kHz PCM16 output. On server interruption or explicit Stop, clear scheduled playback and reject stale frames. On close, release tracks, playback and the socket. Set a 60-second session limit. Omit tools, screenshots, persistence, automatic retries and model fallback. [Audio and interruptions](https://aistudio.google.com/docs/live-api/capabilities) · [SDK](https://github.com/googleapis/js-genai)
+
+**Pass evidence** records the model and API version, provider setup acknowledgement, elapsed time from the end of the utterance to first audible response, whether the response matches the utterance, elapsed time from observed interruption to playback stop, and zero active media tracks and sockets after Stop or quit. Run one normal turn, one interrupted turn and one stop during playback. Record only timings, connection transitions and pass/fail. Keep key material, raw audio and transcripts out of logs. If access fails, record a redacted authentication, model, quota or device error. The laptop account/device test alone does not verify Jarvis audio.

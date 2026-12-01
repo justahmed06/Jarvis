@@ -38,7 +38,7 @@ describe('Tool Validation (Fail-Closed Safety)', () => {
     });
     expect(res.success).toBe(false);
     if (!res.success) {
-      expect(res.error.errors[0].message).toContain('Unknown or unallowed tool');
+      expect(res.error.issues[0].message).toContain('Unknown or unallowed tool');
     }
   });
 

@@ -1,0 +1,14 @@
+.desktop-shell {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+}
+
+.desktop-shell h1 {
+  font-size: 2rem;
+}
+
+.desktop-status {
+  margin-top: 1rem;
+  color: var(--text-secondary);
+}

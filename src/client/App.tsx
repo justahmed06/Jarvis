@@ -8,6 +8,8 @@ import {
   LedgerEntry,
 } from '../shared/types.js';
 import { sampleScreenshots, SampleScreenshot, renderSvgToPng } from './sampleScreenshots.js';
+import { summarizePlanExecution } from './executionFeedback.js';
+import type { ToolExecutionResult } from '../shared/types.js';
 
 interface HealthInfo {
   status: string;
@@ -224,9 +226,10 @@ export function App() {
 
     setIsExecuting(true);
     setErrorMsg(null);
+    setStatusNotice(null);
 
     try {
-      const data = await safeFetchJson<{ state: SessionState; results: any[] }>('/api/execute-plan', {
+      const data = await safeFetchJson<{ state: SessionState; results: ToolExecutionResult[]; allSucceeded: boolean }>('/api/execute-plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ steps: currentPlan.steps }),
@@ -234,9 +237,9 @@ export function App() {
 
       setSession(data.state);
       setCurrentPlan(null);
-      setStatusNotice(
-        `Plan successfully executed! ${data.results.length} action(s) recorded in session.`
-      );
+      const feedback = summarizePlanExecution(data.results, currentPlan.steps.length, data.allSucceeded);
+      if (feedback.success) setStatusNotice(feedback.message);
+      else setErrorMsg(feedback.message);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
       fetchSession();
@@ -248,9 +251,10 @@ export function App() {
   const handleApproveStep = async (step: PlanStep) => {
     setIsExecuting(true);
     setErrorMsg(null);
+    setStatusNotice(null);
 
     try {
-      const data = await safeFetchJson<{ state: SessionState; result: any }>('/api/execute-step', {
+      const data = await safeFetchJson<{ state: SessionState; result: ToolExecutionResult }>('/api/execute-step', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ step }),
@@ -264,7 +268,8 @@ export function App() {
         setCurrentPlan(remaining.length > 0 ? { ...currentPlan, steps: remaining } : null);
       }
 
-      setStatusNotice(`Executed step "${step.tool}" successfully.`);
+      if (data.result.success) setStatusNotice(`Executed step "${step.tool}" successfully.`);
+      else setErrorMsg(data.result.error ?? `Step "${step.tool}" failed.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
       fetchSession();
@@ -295,8 +300,10 @@ export function App() {
   };
 
   const handleCompleteTask = async (taskId: string) => {
+    setErrorMsg(null);
+    setStatusNotice(null);
     try {
-      const data = await safeFetchJson<{ state: SessionState }>('/api/execute-step', {
+      const data = await safeFetchJson<{ state: SessionState; result: ToolExecutionResult }>('/api/execute-step', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -309,6 +316,7 @@ export function App() {
         }),
       });
       setSession(data.state);
+      if (!data.result.success) setErrorMsg(data.result.error ?? 'Failed to mark task complete.');
     } catch (err) {
       setErrorMsg('Failed to mark task complete: ' + String(err));
     }
@@ -406,8 +414,10 @@ export function App() {
               }}
             />
             {health?.geminiConfigured
-              ? `Gemini Connected (${health.model})`
-              : 'Gemini Key Missing (.env)'}
+              ? `Gemini configured (${health.model})`
+              : health?.status === 'offline'
+                ? 'Jarvis server offline'
+                : health ? 'Gemini key missing (.env)' : 'Checking Gemini configuration'}
           </div>
 
           <button

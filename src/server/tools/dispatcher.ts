@@ -57,7 +57,7 @@ export class SessionManager {
     // 1. Strict schema validation of tool arguments
     const validation = validateToolArgs(step.tool, step.args);
     if (!validation.success) {
-      const errorMsg = validation.error.errors.map((e) => e.message).join('; ');
+      const errorMsg = validation.error.issues.map((issue) => issue.message).join('; ');
       const ledgerEntry: LedgerEntry = {
         stepId: step.id,
         tool: step.tool,
