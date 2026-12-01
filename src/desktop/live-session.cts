@@ -1,4 +1,4 @@
-import { GoogleGenAI, Modality, type LiveConnectParameters, type LiveServerMessage, type Session } from '@google/genai';
+import { GoogleGenAI, Modality, VoiceActivityType, type LiveConnectParameters, type LiveServerMessage, type Session } from '@google/genai';
 import type { DesktopSessionStatus, VoiceEvent } from './session-status.cjs';
 import type { LiveConfig } from './live-config.cjs';
 
@@ -14,7 +14,7 @@ type Run = {
   setup: boolean;
   timer: ReturnType<typeof setTimeout>;
   discardTurn: boolean;
-  outputInProgress: boolean;
+  responsePending: boolean;
   inputBudget: number;
   lastInput: number;
 };
@@ -53,7 +53,7 @@ export class LiveVoiceSession {
       return;
     }
     const run: Run = {
-      setup: false, discardTurn: false, outputInProgress: false, inputBudget: 8, lastInput: performance.now(),
+      setup: false, discardTurn: false, responsePending: false, inputBudget: 8, lastInput: performance.now(),
       timer: setTimeout(() => this.fail(run, 'Gemini did not acknowledge setup. Check the project key, model access, and network.'), SETUP_TIMEOUT_MS),
     };
     this.run = run;
@@ -106,8 +106,13 @@ export class LiveVoiceSession {
       this.finish('disconnected', 'Gemini is closing this connection. Reconnect to start a new conversation.');
       return;
     }
+    if (this.status.provider !== 'live') return;
     const content = message.serverContent;
-    if (!content || this.status.provider !== 'live') return;
+    const activity = message.voiceActivity?.voiceActivityType;
+    const hasInputActivity = activity === VoiceActivityType.ACTIVITY_START || activity === VoiceActivityType.ACTIVITY_END;
+    // Gemini can report user speech or model content before the first PCM packet arrives.
+    if (hasInputActivity || content?.modelTurn) run.responsePending = true;
+    if (!content) return;
     if (content.interrupted) {
       run.discardTurn = true;
       this.clearPlayback('barge-in');
@@ -120,14 +125,13 @@ export class LiveVoiceSession {
           || blob.data.length > MAX_OUTPUT_BYTES * 4 / 3) continue;
         const bytes = Buffer.from(blob.data, 'base64');
         if (bytes.length > 0 && bytes.length % 2 === 0) {
-          run.outputInProgress = true;
           this.emit({ type: 'audio', id: this.status.id, pcm: Uint8Array.from(bytes) });
         }
       }
     }
     if (content.turnComplete) {
       run.discardTurn = false;
-      run.outputInProgress = false;
+      run.responsePending = hasInputActivity;
       this.emit({ type: 'turn-ended', id: this.status.id });
       this.update({ turns: this.status.turns + 1 });
     }
@@ -163,7 +167,7 @@ export class LiveVoiceSession {
 
   interrupt(id: number) {
     if (id !== this.status.id || !this.run || this.status.provider !== 'live') return;
-    if (this.run.outputInProgress) this.run.discardTurn = true;
+    if (this.run.responsePending) this.run.discardTurn = true;
     this.clearPlayback('manual');
   }
 

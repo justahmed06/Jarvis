@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { LiveCallbacks, LiveServerMessage } from '@google/genai';
+import { VoiceActivityType, type LiveCallbacks, type LiveServerMessage } from '@google/genai';
 import { CAPTURE_BYTES, LiveVoiceSession, SESSION_LIMIT_MS } from '../desktop/live-session.cjs';
 import type { VoiceEvent } from '../desktop/session-status.cjs';
 import { decodePcm16, encodePcm16 } from '../desktop/renderer/pcm.js';
@@ -83,6 +83,45 @@ describe('Gemini Live voice session', () => {
     ]);
     expect(session.snapshot().interruptions).toBe(1);
     session.stop();
+  });
+
+  it.each([VoiceActivityType.ACTIVITY_START, VoiceActivityType.ACTIVITY_END])(
+    'discards a pending reply after %s before its first audio, including audio in the completion message',
+    async (voiceActivityType) => {
+      const { session, callbacks, acknowledge, receive, events } = fixture();
+      session.start();
+      await Promise.resolve();
+      acknowledge();
+      try {
+        callbacks[0].onmessage({ voiceActivity: { voiceActivityType } } as LiveServerMessage);
+        session.interrupt(session.snapshot().id);
+        receive(audio);
+        receive({ ...audio, turnComplete: true });
+        receive(audio);
+        const media = events.filter((event) => event.type !== 'status');
+        expect(media.map((event) => event.type === 'clear' ? event.reason : event.type)).toEqual(['manual', 'turn-ended', 'audio']);
+      } finally {
+        session.stop();
+      }
+    },
+  );
+
+  it('does not discard a fresh reply when Interrupt only clears queued playback from a completed turn', async () => {
+    const { session, acknowledge, receive, events } = fixture();
+    session.start();
+    await Promise.resolve();
+    acknowledge();
+    try {
+      receive({ ...audio, turnComplete: true });
+      session.interrupt(session.snapshot().id);
+      receive({ ...audio, turnComplete: true });
+      const media = events.filter((event) => event.type !== 'status');
+      expect(media.map((event) => event.type === 'clear' ? event.reason : event.type)).toEqual([
+        'audio', 'turn-ended', 'manual', 'audio', 'turn-ended',
+      ]);
+    } finally {
+      session.stop();
+    }
   });
 
   it('closes a connection that finishes opening after Stop and ignores its events', async () => {
