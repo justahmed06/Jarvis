@@ -152,3 +152,13 @@ Runs 21 Vitest unit and integration tests verifying schema bounds, fail-closed s
 - **Implementation Assistance**: Built with Google Antigravity IDE and Claude / Gemini coding assistants under MLH Hack Day guidelines.
 - **Runtime Model**: Google Gemini (`gemini-2.5-flash`) via the official `@google/genai` TypeScript SDK.
 - **Event**: MLH Hack Day at SZABIST University, Karachi (18 November 2026).
+
+---
+
+## License
+
+Copyright © 2026 Muhammad Ahmed Nasir. All rights reserved.
+
+Jarvis is a proprietary software project with a publicly accessible source repository. Public visibility does not imply permission to reuse, modify, redistribute, or commercially exploit its proprietary materials.
+
+See [LICENSE](LICENSE) for details.
