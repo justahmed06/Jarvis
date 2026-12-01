@@ -8,6 +8,14 @@ const profile = mkdtempSync(path.join(tmpdir(), 'jarvis-desktop-smoke-'));
 app.setPath('userData', profile);
 const origin = 'jarvis://desktop/index.html';
 const created = new Promise((resolve) => app.once('browser-window-created', (_event, window) => resolve(window)));
+const displayMediaHandlers = new WeakMap();
+app.on('session-created', (desktopSession) => {
+  const register = desktopSession.setDisplayMediaRequestHandler.bind(desktopSession);
+  desktopSession.setDisplayMediaRequestHandler = (handler, options) => {
+    displayMediaHandlers.set(desktopSession, handler);
+    return register(handler, options);
+  };
+});
 const timeout = setTimeout(() => {
   console.error('Desktop smoke timed out');
   app.exit(1);
@@ -36,6 +44,29 @@ async function smoke() {
   assert.equal(await contents.executeJavaScript(`
     window.jarvisDesktop.getSessionStatus({ extra: true }).then(() => false, e => e.message.includes('request denied'))
   `), true);
+  // Chromium can reject on the permission check before reaching the display-media handler.
+  const displayMediaHandler = displayMediaHandlers.get(contents.session);
+  assert.equal(typeof displayMediaHandler, 'function');
+  const callbackCalls = [];
+  displayMediaHandler({
+    frame: contents.mainFrame,
+    securityOrigin: 'jarvis://desktop',
+    videoRequested: true,
+    audioRequested: false,
+    userGesture: true,
+  }, (...args) => callbackCalls.push(args));
+  assert.deepEqual(callbackCalls, [[null]], 'The display-media handler must explicitly deny exactly once');
+
+  const displayMediaResult = await contents.executeJavaScript(`(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      stream.getTracks().forEach((track) => track.stop());
+      return 'Capture granted';
+    } catch (error) {
+      return error.name;
+    }
+  })()`, true);
+  assert.ok(['NotAllowedError', 'AbortError'].includes(displayMediaResult), `Unexpected display capture result: ${displayMediaResult}`);
   assert.equal(await contents.executeJavaScript("window.open('https://example.invalid') === null"), true);
   const blockedNavigation = new Promise((resolve) => {
     contents.once('will-frame-navigate', (event) => resolve(event.defaultPrevented));
@@ -63,7 +94,7 @@ async function smoke() {
     otherWindow.destroy();
   }
   clearTimeout(timeout);
-  console.log('Desktop smoke passed: isolated renderer, status IPC, denied payload and sender, blocked navigation and popups');
+  console.log('Desktop smoke passed: isolated renderer, status IPC, denied payload and sender, denied display capture, blocked navigation and popups');
   window.close();
 }
 

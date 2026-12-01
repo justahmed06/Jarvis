@@ -42,7 +42,7 @@ async function start(): Promise<void> {
   const desktopSession = session.fromPartition(partition);
   desktopSession.setPermissionCheckHandler(() => false);
   desktopSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  desktopSession.setDisplayMediaRequestHandler((_request, callback) => callback({}));
+  desktopSession.setDisplayMediaRequestHandler((_request, callback) => callback(null));
   desktopSession.protocol.handle(scheme, serveRenderer);
 
   ipcMain.handle('session:get-status', (event, ...payload: unknown[]): DesktopSessionStatus => {
