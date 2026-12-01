@@ -1,9 +1,10 @@
 import { GoogleGenAI, Modality, type LiveConnectParameters, type LiveServerMessage, type Session } from '@google/genai';
 import type { DesktopSessionStatus, VoiceEvent } from './session-status.cjs';
+import type { LiveConfig } from './live-config.cjs';
 
 export const CAPTURE_BYTES = 1280; // 40 ms of mono PCM16 at 16 kHz
 const SETUP_TIMEOUT_MS = 15_000;
-const SESSION_LIMIT_MS = 60_000;
+export const SESSION_LIMIT_MS = 8 * 60_000;
 const MAX_OUTPUT_BYTES = 96_000;
 
 type Transport = Pick<Session, 'sendRealtimeInput' | 'close'>;
@@ -30,11 +31,11 @@ export class LiveVoiceSession {
   private status: DesktopSessionStatus;
 
   constructor(
-    private readonly config: { model: string; key: string },
+    private readonly config: LiveConfig,
     private readonly emit: (event: VoiceEvent) => void,
     private readonly connect = connectGemini,
   ) {
-    this.status = { provider: 'disconnected', model: config.model, id: 0, muted: true, turns: 0, interruptions: 0 };
+    this.status = { provider: 'disconnected', model: config.model, voice: config.voice ?? '', id: 0, muted: true, turns: 0, interruptions: 0 };
   }
 
   snapshot() { return { ...this.status }; }
@@ -45,6 +46,10 @@ export class LiveVoiceSession {
     if (this.run) return;
     if (!this.config.key || !this.config.model) {
       this.update({ provider: 'error', message: 'Set a Gemini API key and a valid GEMINI_LIVE_MODEL in the local configuration, then relaunch.' });
+      return;
+    }
+    if (!this.config.voice) {
+      this.update({ provider: 'error', message: 'Choose Charon, Orus, Algieba, Kore, or Aoede in GEMINI_LIVE_VOICE, then relaunch.' });
       return;
     }
     const run: Run = {
@@ -62,7 +67,8 @@ export class LiveVoiceSession {
         model: this.config.model,
         config: {
           responseModalities: [Modality.AUDIO],
-          systemInstruction: 'You are a voice test companion. Respond briefly to the spoken request.',
+          systemInstruction: this.config.personality,
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.config.voice } } },
         },
         callbacks: {
           onmessage: (message) => this.receive(run, message),
@@ -84,7 +90,9 @@ export class LiveVoiceSession {
   private ready(run: Run) {
     if (!run.session || !run.setup || this.status.provider !== 'connecting') return;
     clearTimeout(run.timer);
-    run.timer = setTimeout(() => this.finish('disconnected', '60-second test ended. Start again for a new conversation.'), SESSION_LIMIT_MS);
+    run.timer = setTimeout(() => {
+      if (this.run === run) this.finish('disconnected', 'Jarvis reached its eight-minute session limit. Reconnect to start a new conversation.');
+    }, SESSION_LIMIT_MS);
     this.update({ provider: 'live' });
   }
 
@@ -95,7 +103,7 @@ export class LiveVoiceSession {
       this.ready(run);
     }
     if (message.goAway) {
-      this.fail(run, 'Gemini is closing this connection. Start again for a new conversation.');
+      this.finish('disconnected', 'Gemini is closing this connection. Reconnect to start a new conversation.');
       return;
     }
     const content = message.serverContent;

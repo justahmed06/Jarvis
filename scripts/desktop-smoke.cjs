@@ -48,7 +48,7 @@ async function smoke() {
     'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
   ]);
   const initialStatus = await contents.executeJavaScript('window.jarvisDesktop.getSessionStatus()');
-  assert.deepEqual(Object.keys(initialStatus).sort(), ['id', 'interruptions', 'model', 'muted', 'provider', 'turns']);
+  assert.deepEqual(Object.keys(initialStatus).sort(), ['id', 'interruptions', 'model', 'muted', 'provider', 'turns', 'voice']);
   assert.equal(initialStatus.provider, 'disconnected');
   assert.equal(initialStatus.muted, true);
   assert.equal(await contents.executeJavaScript(`

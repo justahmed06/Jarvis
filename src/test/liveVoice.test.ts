@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LiveCallbacks, LiveServerMessage } from '@google/genai';
-import { CAPTURE_BYTES, LiveVoiceSession } from '../desktop/live-session.cjs';
+import { CAPTURE_BYTES, LiveVoiceSession, SESSION_LIMIT_MS } from '../desktop/live-session.cjs';
 import type { VoiceEvent } from '../desktop/session-status.cjs';
 import { decodePcm16, encodePcm16 } from '../desktop/renderer/pcm.js';
 
@@ -8,9 +8,13 @@ function fixture() {
   const events: VoiceEvent[] = [];
   const transport = { sendRealtimeInput: vi.fn(), close: vi.fn() };
   const callbacks: LiveCallbacks[] = [];
-  const session = new LiveVoiceSession({ key: 'unit-fixture', model: 'gemini-3.8-live' }, (event) => events.push(event),
+  const settings = vi.fn();
+  const session = new LiveVoiceSession({
+    key: 'unit-fixture', model: 'gemini-3.8-live', voice: 'Kore', personality: 'Speak in a composed style.',
+  }, (event) => events.push(event),
     async (_key, params) => {
       callbacks.push(params.callbacks);
+      settings(params.config);
       return transport;
     });
   const receive = (message: LiveServerMessage['serverContent'], connection = callbacks.at(-1)) =>
@@ -18,7 +22,7 @@ function fixture() {
   function acknowledge() {
     callbacks.at(-1)?.onmessage({ setupComplete: {} } as LiveServerMessage);
   }
-  return { session, events, transport, callbacks, receive, acknowledge };
+  return { session, events, transport, callbacks, receive, acknowledge, settings };
 }
 
 const audio = { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AAA=' } }] } };
@@ -26,7 +30,7 @@ afterEach(() => vi.useRealTimers());
 
 describe('Gemini Live voice session', () => {
   it('gates input on setup and mute, keeps one connection across turns and closes on stop', async () => {
-    const { session, transport, callbacks, acknowledge, receive } = fixture();
+    const { session, transport, callbacks, acknowledge, receive, settings } = fixture();
     const pcm = new Uint8Array(CAPTURE_BYTES);
     session.start();
     session.start();
@@ -36,6 +40,10 @@ describe('Gemini Live voice session', () => {
     acknowledge();
     await Promise.resolve();
     expect(session.canCapture()).toBe(true);
+    expect(settings).toHaveBeenCalledWith(expect.objectContaining({
+      systemInstruction: 'Speak in a composed style.',
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
+    }));
     session.sendAudio(id, new Uint8Array(2));
     session.sendAudio(id, pcm);
     expect(transport.sendRealtimeInput).toHaveBeenCalledTimes(1);
@@ -100,8 +108,42 @@ describe('Gemini Live voice session', () => {
     session.start();
     acknowledge();
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(session.canCapture()).toBe(true);
+    await vi.advanceTimersByTimeAsync(SESSION_LIMIT_MS - 60_000);
     expect(session.snapshot()).toMatchObject({ provider: 'disconnected', muted: true });
     expect(transport.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes on provider GoAway and disconnect, then reconnects only on explicit Start', async () => {
+    vi.useFakeTimers();
+    const { session, transport, callbacks, acknowledge, receive, events } = fixture();
+    session.start();
+    acknowledge();
+    await vi.advanceTimersByTimeAsync(0);
+    const firstId = session.snapshot().id;
+    const first = callbacks[0];
+    first.onmessage({ goAway: { timeLeft: '30s' } } as LiveServerMessage);
+    expect(session.canCapture()).toBe(false);
+    expect(transport.close).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(SESSION_LIMIT_MS);
+    expect(callbacks).toHaveLength(1);
+
+    session.start();
+    acknowledge();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.snapshot().id).toBeGreaterThan(firstId);
+    session.sendAudio(firstId, new Uint8Array(CAPTURE_BYTES));
+    receive(audio, first);
+    first.onclose?.({ code: 1006, reason: '' } as CloseEvent);
+    expect(session.canCapture()).toBe(true);
+    expect(events.some((event) => event.type === 'audio')).toBe(false);
+    expect(transport.sendRealtimeInput).not.toHaveBeenCalled();
+    callbacks[1].onclose?.({ code: 1006, reason: '' } as CloseEvent);
+    expect(session.snapshot()).toMatchObject({ provider: 'error', muted: true });
+    expect(transport.close).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(SESSION_LIMIT_MS);
+    expect(callbacks).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

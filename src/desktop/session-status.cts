@@ -1,6 +1,7 @@
 export interface DesktopSessionStatus {
   provider: 'disconnected' | 'connecting' | 'live' | 'error';
   model: string;
+  voice: string;
   id: number;
   muted: boolean;
   turns: number;

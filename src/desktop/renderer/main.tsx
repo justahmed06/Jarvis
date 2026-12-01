@@ -90,7 +90,10 @@ function CommandCenter() {
     setStarting(true);
     let run: Run | undefined;
     try {
-      run = { audio: new VoiceAudio(), captureStarted: false, interruptPending: false };
+      const audio = new VoiceAudio(() => {
+        if (current.current?.audio === audio) setDiagnostics(audio.diagnostics());
+      });
+      run = { audio, captureStarted: false, interruptPending: false };
       current.current = run;
       setDiagnostics(run.audio.diagnostics());
       await run.audio.resume();
@@ -114,13 +117,6 @@ function CommandCenter() {
   }
 
   const connected = status?.provider === 'live';
-  useEffect(() => {
-    if (!connected) return;
-    const timer = setInterval(() => {
-      if (current.current) setDiagnostics(current.current.audio.diagnostics());
-    }, 500);
-    return () => clearInterval(timer);
-  }, [connected]);
   const active = starting || status?.provider === 'connecting' || connected;
   const label = status ? {
     disconnected: 'Provider disconnected',
@@ -135,10 +131,12 @@ function CommandCenter() {
       <p className="desktop-status">Start opens the microphone and sends audio to Google Gemini. Use a headset and speak only nonsensitive test phrases.</p>
       <p className="desktop-status" role="status">{label}</p>
       {(problem || status?.message) && <p role="alert">{problem || status?.message}</p>}
-      <p className="desktop-status">Model {status?.model || 'unavailable'}. Microphone {micReady ? (status?.muted ? 'muted' : 'on') : (connected && starting ? 'opening' : 'off')}.</p>
+      <p className="desktop-status">Model {status?.model || 'unavailable'}. Voice {status?.voice || 'unavailable'}. Microphone {micReady ? (status?.muted ? 'muted' : 'on') : (connected && starting ? 'opening' : 'off')}.</p>
       <p className="desktop-status">Provider turns ended {status?.turns ?? 0}. Barge-ins reported {status?.interruptions ?? 0}.</p>
       <div className="voice-controls">
-        <button className="btn btn-primary" disabled={!status || active} onClick={() => void start()}>Start voice test</button>
+        <button className="btn btn-primary" disabled={!status || active} onClick={() => void start()}>
+          {status?.id && !active ? 'Reconnect (new conversation)' : 'Start voice test'}
+        </button>
         <button className="btn btn-secondary" disabled={!connected || !micReady} onClick={() => void toggleMute()}>
           {status?.muted ? 'Unmute' : 'Mute'}
         </button>
@@ -146,16 +144,19 @@ function CommandCenter() {
           const run = current.current;
           if (!run || !status || run.interruptPending) return;
           run.interruptPending = true;
-          run.audio.clear();
+          run.audio.clear(true);
+          setDiagnostics(run.audio.diagnostics());
           void bridge?.interruptVoice(status.id).catch(() => stop('Could not cancel playback. The voice test stopped.'));
         }}>Interrupt playback</button>
         <button className="btn btn-secondary" disabled={!active} onClick={() => stop()}>Stop</button>
       </div>
-      {diagnostics && <details className="desktop-status">
-        <summary>Audio diagnostics</summary>
-        <p>Playback underruns {diagnostics.underruns}. Longest underrun {diagnostics.longestGapMs} ms. Peak queued audio {diagnostics.peakQueuedMs} ms.</p>
+      {diagnostics && <section className="desktop-status" aria-label="Audio diagnostics">
+        <h2>Audio diagnostics</h2>
+        <p>Latest reply playback latency estimate {diagnostics.playbackLatencyMs === undefined ? 'pending' : `${diagnostics.playbackLatencyMs} ms`} from audio receipt to device presentation.</p>
+        <p>Queued audio {diagnostics.queuedMs} ms. Peak {diagnostics.peakQueuedMs} ms. Peak reserved buffer {Math.ceil(diagnostics.peakReservedBytes / 1024)} KiB.</p>
+        <p>Playback underruns {diagnostics.underruns}. Longest underrun {diagnostics.longestGapMs} ms. Manual interruptions {diagnostics.manualInterruptions}.</p>
         <p>Overflowed turns {diagnostics.overflowTurns}. Dropped playback chunks {diagnostics.droppedChunks}. Dropped microphone frames {diagnostics.droppedMicFrames}.</p>
-      </details>}
+      </section>}
       {!!diagnostics?.overflowTurns && <p role="status">Playback reached its queue limit and shortened a reply. Ask for a shorter answer or interrupt playback.</p>}
     </main>
   );
