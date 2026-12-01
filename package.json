@@ -10,7 +10,11 @@
     "build": "vite build && tsc -p tsconfig.server.json",
     "preview": "vite preview",
     "start": "node dist/server/server/index.js",
-    "test": "vitest run"
+    "typecheck": "tsc -p tsconfig.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.desktop.json",
+    "test": "vitest run",
+    "build:desktop": "vite build --config vite.desktop.config.ts && tsc -p tsconfig.desktop.json",
+    "desktop": "npm run build:desktop && electron dist/desktop-main/main.cjs",
+    "test:desktop": "electron scripts/desktop-smoke.cjs"
   },
   "dependencies": {
     "@google/genai": "^3.5.0",
@@ -20,7 +24,7 @@
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "zod": "^3.24.2"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
@@ -30,8 +34,9 @@
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.2",
-    "typescript": "^5.7.3",
+    "electron": "45.5.0",
     "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
     "vite": "^6.1.1",
     "vitest": "^3.0.6"
   }

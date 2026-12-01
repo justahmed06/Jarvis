@@ -50,7 +50,7 @@ export const MarkTaskCompleteArgsSchema = z.object({
 export const PlanStepSchema = z.object({
   id: z.string().trim().min(1, 'Step ID is required'),
   tool: ToolNameSchema,
-  args: z.record(z.any()),
+  args: z.record(z.string(), z.unknown()),
   rationale: z
     .string()
     .trim()
