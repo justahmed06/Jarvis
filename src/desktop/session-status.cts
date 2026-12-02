@@ -15,7 +15,21 @@ export type VoiceEvent =
   | { type: 'turn-ended'; id: number }
   | { type: 'clear'; id: number; reason: 'barge-in' | 'manual' | 'session-ended' };
 
-export interface JarvisDesktop {
+export type Presentation = 'command' | 'companion';
+export interface CockpitSnapshot {
+  revision: number;
+  mode: Presentation;
+  voice: DesktopSessionStatus;
+  micReady: boolean;
+}
+export interface CockpitReader {
+  getCockpit(): Promise<CockpitSnapshot>;
+  onCockpit(listener: (snapshot: CockpitSnapshot) => void): () => void;
+}
+export interface JarvisDesktop extends CockpitReader {
+  setPresentation(mode: Presentation): Promise<void>;
+  openSettings(): Promise<void>;
+  captureReady(id: number): Promise<void>;
   getSessionStatus(): Promise<DesktopSessionStatus>;
   startVoice(): Promise<void>;
   stopVoice(): Promise<void>;
@@ -27,6 +41,7 @@ export interface JarvisDesktop {
 
 declare global {
   interface Window {
+    jarvisSettings?: CockpitReader;
     jarvisDesktop?: JarvisDesktop;
   }
 }

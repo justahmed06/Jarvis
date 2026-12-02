@@ -2,7 +2,35 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, readdirSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, ipcMain } = require('electron');
+
+// Test-host injection only. Exercise the production session, IPC and Web Audio code
+// with Chromium's synthetic microphone and a socket-free provider transport.
+app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+const live = require('../dist/desktop-main/live-session.cjs');
+const fixture = { connects: 0, closes: 0, micPackets: 0 };
+live.LiveVoiceSession = class extends live.LiveVoiceSession {
+  constructor(_config, emit) {
+    super({ model: 'gemini-smoke', key: 'fixture', voice: 'Charon', personality: '' }, emit, async (_key, params) => {
+      fixture.connects++;
+      fixture.receive = params.callbacks.onmessage;
+      fixture.receive({ setupComplete: {} });
+      return {
+        close() { fixture.closes++; },
+        sendRealtimeInput(input) { if (input.audio) fixture.micPackets++; },
+      };
+    });
+  }
+};
+
+const cockpitFixturePaths = new Set(['/index.html', '/settings.html']);
+const registerIpc = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, handler) => registerIpc(channel, (event, ...args) => {
+  if (channel === 'cockpit:get' && cockpitFixturePaths.delete(new URL(event.senderFrame.url).pathname)) {
+    throw new Error('Synthetic initial cockpit fetch failure');
+  }
+  return handler(event, ...args);
+});
 
 const profile = mkdtempSync(path.join(tmpdir(), 'jarvis-desktop-smoke-'));
 app.setPath('userData', profile);
@@ -33,6 +61,9 @@ const timeout = setTimeout(() => {
   app.exit(1);
 }, 20_000);
 
+// Let the test observe asynchronous native close events before Electron exits.
+let verified = false;
+app.on('before-quit', event => { if (!verified) event.preventDefault(); });
 require('../dist/desktop-main/main.cjs');
 
 async function smoke() {
@@ -45,8 +76,17 @@ async function smoke() {
   assert.equal(contents.getLastWebPreferences().nodeIntegration, false);
   assert.deepEqual(await contents.executeJavaScript('[typeof require, typeof process]'), ['undefined', 'undefined']);
   assert.deepEqual(await contents.executeJavaScript('Object.keys(window.jarvisDesktop)'), [
+    'getCockpit', 'onCockpit', 'setPresentation', 'openSettings', 'captureReady',
     'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
   ]);
+  await until(() => contents.executeJavaScript(
+    "document.querySelector('[role=alert]')?.textContent === 'Desktop status unavailable.'",
+  ), 'primary displays initial fetch failure');
+  await contents.executeJavaScript("window.jarvisDesktop.setPresentation('companion')");
+  await until(() => contents.executeJavaScript(
+    "!document.querySelector('[role=alert]') && document.querySelector('h1')?.textContent === 'Jarvis Companion'",
+  ), 'primary clears error after accepted snapshot');
+  await contents.executeJavaScript("window.jarvisDesktop.setPresentation('command')");
   const initialStatus = await contents.executeJavaScript('window.jarvisDesktop.getSessionStatus()');
   assert.deepEqual(Object.keys(initialStatus).sort(), ['id', 'interruptions', 'model', 'muted', 'provider', 'turns', 'voice']);
   assert.equal(initialStatus.provider, 'disconnected');
@@ -146,9 +186,133 @@ async function smoke() {
   } finally {
     otherWindow.destroy();
   }
+  await smokeContinuity(window, checkPermission);
   clearTimeout(timeout);
+  verified = true;
+  app.quit();
   console.log('Desktop smoke passed: isolated renderer, voice IPC validation, idle microphone denied, display capture denied, navigation and popups blocked');
+}
+
+async function until(condition, label) {
+  const deadline = Date.now() + 5000;
+  while (!await condition()) {
+    assert.ok(Date.now() < deadline, label);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+async function smokeContinuity(window, checkPermission) {
+  const contents = window.webContents;
+  const initialBounds = window.getBounds();
+  const snapshot = () => contents.executeJavaScript('window.jarvisDesktop.getCockpit()');
+  const switchTo = mode => contents.executeJavaScript('window.jarvisDesktop.setPresentation(' + JSON.stringify(mode) + ')');
+  const click = name => contents.executeJavaScript(
+    'Array.from(document.querySelectorAll("button")).find(b => b.textContent.trim() === ' + JSON.stringify(name) + ').click()', true);
+  const open = async () => {
+    await contents.executeJavaScript('window.jarvisDesktop.openSettings()');
+    return BrowserWindow.getAllWindows().find(w => w !== window);
+  };
+  assert.equal(await contents.executeJavaScript("window.jarvisDesktop.setPresentation('other').then(() => false, () => true)"), true);
+  await contents.executeJavaScript(`
+    window.fixtureStreams = [];
+    window.fixtureStarts = 0;
+    window.fixtureEnds = 0;
+    window.fixtureStops = 0;
+    window.fixtureTimeline = [];
+    const devices = navigator.mediaDevices;
+    const originalCapture = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = async constraints => {
+      const stream = await originalCapture(constraints);
+      window.fixtureStreams.push(stream);
+      return stream;
+    };
+    const originalSource = AudioContext.prototype.createBufferSource;
+    AudioContext.prototype.createBufferSource = function() {
+      const source = originalSource.call(this);
+      const stop = source.stop.bind(source);
+      source.stop = (...args) => { window.fixtureStops++; return stop(...args); };
+      const start = source.start.bind(source);
+      source.start = (when, ...args) => {
+        window.fixtureStarts++;
+        window.fixtureTimeline.push({ when, duration: source.buffer.duration });
+        return start(when, ...args);
+      };
+      source.addEventListener('ended', () => window.fixtureEnds++);
+      return source;
+    }; undefined
+  `);
+  await click('Start voice test');
+  await until(async () => (await snapshot()).micReady && fixture.micPackets > 0, 'synthetic microphone ready');
+  const before = await snapshot();
+  await contents.executeJavaScript('window.jarvisDesktop.startVoice()');
+  const packetCount = 120;
+  const packet = Buffer.alloc(960).toString('base64'); // 20 ms per packet
+  const parts = Array.from({ length: packetCount }, () => ({
+    inlineData: { mimeType: 'audio/pcm;rate=24000', data: packet },
+  }));
+  fixture.receive({ serverContent: { modelTurn: { parts } } });
+  fixture.receive({ serverContent: { turnComplete: true } });
+  await until(() => contents.executeJavaScript('window.fixtureStarts >= 6'), 'playback started');
+  // Stall only the renderer's control thread. The real Web Audio clock keeps running.
+  await contents.executeJavaScript(`
+    Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Floating Companion').click();
+    const resumeAt = performance.now() + 225;
+    while (performance.now() < resumeAt) {}
+  `, true);
+  await until(async () => (await snapshot()).mode === 'companion', 'native mode switch');
+  assert.equal((await snapshot()).mode, 'companion');
+  const panel = await open();
+  assert.equal(await open(), panel, 'reopening settings should focus the existing window');
+  assert.equal(panel.getTitle(), 'Jarvis Control Panel');
+  const pc = panel.webContents;
+  assert.equal(await pc.executeJavaScript('typeof window.jarvisDesktop'), 'undefined');
+  assert.deepEqual(await pc.executeJavaScript('Object.keys(window.jarvisSettings).sort()'), ['getCockpit', 'onCockpit']);
+  assert.equal(checkPermission(pc, 'media', 'jarvis://desktop', {
+    isMainFrame: true, requestingUrl: pc.getURL(), mediaType: 'audio',
+  }), false, 'Settings cannot capture even with voice live');
+  assert.deepEqual(await pc.executeJavaScript('window.jarvisSettings.getCockpit()'), await snapshot());
+  await until(() => pc.executeJavaScript(
+    "document.querySelector('[role=alert]')?.textContent === 'Session status unavailable.'",
+  ), 'settings displays initial fetch failure');
+  await switchTo('command');
+  await until(() => pc.executeJavaScript(
+    "!document.querySelector('[role=alert]') && document.body.textContent.includes('Session 1')",
+  ), 'settings clears error after accepted snapshot');
+  panel.close();
+  for (let i = 0; i < 5; i++) { await switchTo('command'); await switchTo('companion'); }
+  await switchTo('command');
+  assert.deepEqual(window.getBounds(), initialBounds);
+  await until(() => contents.executeJavaScript('window.fixtureEnds === ' + packetCount), 'complete playback across switches');
+  assert.deepEqual(await contents.executeJavaScript('[window.fixtureStreams.length, window.fixtureStarts, window.fixtureStops]'), [1, packetCount, 0]);
+  const timeline = await contents.executeJavaScript('window.fixtureTimeline');
+  const gapMs = Math.round(1000 * Math.max(0, ...timeline.slice(1).map(({ when }, i) =>
+    when - timeline[i].when - timeline[i].duration)));
+  console.log('Mode-switch stress: 225 ms renderer delay, largest scheduled audio gap ' + gapMs + ' ms');
+  assert.equal(gapMs, 0, 'queued audio should play continuously during a mode switch');
+  const after = await snapshot();
+  assert.equal(after.voice.id, before.voice.id);
+  assert.equal(after.voice.turns, 1);
+  assert.equal(after.voice.provider, 'live');
+  assert.ok(after.revision > before.revision);
+  assert.equal(fixture.connects, 1);
+  assert.equal(fixture.closes, 0);
+  await click('Mute');
+  await until(async () => (await snapshot()).voice.muted, 'mute acknowledged');
+  await switchTo('companion');
+  assert.equal(await contents.executeJavaScript('window.fixtureStreams[0].getAudioTracks()[0].enabled'), false);
+  await click('Stop');
+  await until(async () => !(await snapshot()).micReady, 'Stop releases capture');
+  assert.equal(await contents.executeJavaScript('window.fixtureStreams[0].getAudioTracks()[0].readyState'), 'ended');
+  assert.equal(fixture.closes, 1);
+  await click('Reconnect (new conversation)');
+  await until(async () => (await snapshot()).micReady, 'fresh session ready');
+  const reopened = await open();
+  const closed = new Promise(resolve => reopened.once('closed', resolve));
   window.close();
+  await closed;
+  assert.equal(reopened.isDestroyed(), true);
+  assert.equal(fixture.closes, 2);
+  console.log('Shared lifecycle passed: one stream and connection across mode changes, all 120 buffers played, settings isolated, capture and transport released');
 }
 
 void smoke().catch((error) => {

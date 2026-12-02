@@ -70,7 +70,41 @@ describe('Gemini playback buffering', () => {
     expect(put(0.11)).toBeCloseTo(0.155);
     queue.finishTurn();
     expect(put(1)).toBeCloseTo(1.045);
-    expect(queue.snapshot(1)).toMatchObject({ underruns: 1, longestGapMs: 25 });
+    expect(queue.snapshot(1)).toMatchObject({ underruns: 1, lateAudioUnderruns: 1, queuedUnderruns: 0, longestGapMs: 25 });
+  });
+
+  it('schedules buffered audio ahead of a resize without moving its presentation times', () => {
+    const queue = new PlaybackQueue();
+    for (let chunk = 0; chunk < 30; chunk++) queue.enqueue(packet(480, chunk), 0, 0);
+
+    function schedule(now: number, lookahead?: number) {
+      const starts = [];
+      let chunk = queue.takeReady(now, lookahead);
+      while (chunk) {
+        starts.push(chunk.start);
+        chunk = queue.takeReady(now, lookahead);
+      }
+      return starts;
+    }
+
+    const starts = [...schedule(0), ...schedule(0.030, 0.35)];
+    expect(starts.at(-1)! + 0.02).toBeGreaterThan(0.255);
+    starts.push(...schedule(0.255));
+    starts.forEach((start, index) => expect(start).toBeCloseTo(0.045 + index * 0.02));
+    expect(queue.snapshot(0.255).underruns).toBe(0);
+
+    queue.clear();
+    expect(schedule(0.255)).toEqual([]);
+  });
+
+  it('distinguishes a missed pump deadline with audio already buffered', () => {
+    const queue = new PlaybackQueue();
+    for (let chunk = 0; chunk < 20; chunk++) queue.enqueue(packet(480), 0, 0);
+    while (queue.takeReady(0)) { /* fill the normal schedule horizon */ }
+    expect(queue.takeReady(0.216)).toBeDefined();
+    expect(queue.snapshot(0.216)).toMatchObject({
+      underruns: 1, queuedUnderruns: 1, lateAudioUnderruns: 0, longestGapMs: 51,
+    });
   });
 
   it('reports saturation, retains the prefix, and rejects the rest of only that turn', () => {

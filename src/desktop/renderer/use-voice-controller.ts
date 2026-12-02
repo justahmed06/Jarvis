@@ -1,0 +1,132 @@
+import { useEffect, useRef, useState } from 'react';
+import type { Presentation } from '../session-status.cjs';
+import { VoiceAudio } from './audio.js';
+import { useCockpit } from './use-cockpit.js';
+
+type Run = { audio: VoiceAudio; id?: number; captureStarted: boolean; interruptPending: boolean };
+
+export function useVoiceController() {
+  const bridge = window.jarvisDesktop;
+  const { snapshot, unavailable } = useCockpit(bridge);
+  const status = snapshot?.voice;
+  const [problem, setProblem] = useState('');
+  const [starting, setStarting] = useState(false);
+  const [micReady, setMicReady] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<ReturnType<VoiceAudio['diagnostics']>>();
+  const current = useRef<Run | undefined>(undefined);
+
+  function release() {
+    const run = current.current;
+    current.current = undefined;
+    if (run) setDiagnostics(run.audio.diagnostics());
+    run?.audio.close();
+    setMicReady(false);
+    setStarting(false);
+  }
+
+  function stop(message = '') {
+    release();
+    setProblem(message);
+    void bridge?.stopVoice().catch(() => setProblem('Could not reach the desktop session controller. Close Jarvis to end the session.'));
+  }
+
+  useEffect(() => {
+    if (!bridge) {
+      setProblem('Desktop session controls unavailable.');
+      return;
+    }
+    const unsubscribe = bridge.onVoiceEvent((event) => {
+      const run = current.current;
+      if (event.type === 'status') {
+        const next = event.status;
+        if (next.provider === 'disconnected' || next.provider === 'error') {
+          release();
+        } else if (run) {
+          run.id = next.id;
+          if (next.provider === 'live' && !run.captureStarted) {
+            run.captureStarted = true;
+            const onEnded = () => {
+              if (current.current === run) stop('Microphone disconnected or capture failed. Check Windows microphone settings and start again.');
+            };
+            void run.audio.startCapture((pcm) => bridge.sendVoiceAudio(next.id, pcm), onEnded).then(
+              async () => {
+                if (current.current !== run) return;
+                setMicReady(true);
+                try { await bridge.captureReady(next.id); }
+                catch { if (current.current === run) stop('Microphone status unavailable. The session stopped.'); }
+              },
+              () => { if (current.current === run) stop('Could not open the microphone. Check Windows desktop microphone access and the default input device.'); },
+            );
+          }
+        }
+      } else if (run && run.id === event.id) {
+        if (event.type === 'clear') {
+          run.audio.clear();
+          if (event.reason === 'manual') run.interruptPending = false;
+          setDiagnostics(run.audio.diagnostics());
+        } else if (event.type === 'turn-ended') {
+          run.audio.finishTurn();
+          setDiagnostics(run.audio.diagnostics());
+        } else if (!run.interruptPending) {
+          run.audio.play(event.pcm);
+        }
+      }
+    });
+    return () => {
+      unsubscribe();
+      const run = current.current;
+      current.current = undefined;
+      run?.audio.close();
+      if (run) void bridge.stopVoice().catch(() => {});
+    };
+  }, [bridge]);
+
+  async function start() {
+    if (!bridge || current.current) return;
+    setProblem('');
+    setStarting(true);
+    let run: Run | undefined;
+    try {
+      const audio = new VoiceAudio(() => {
+        if (current.current?.audio === audio) setDiagnostics(audio.diagnostics());
+      });
+      run = { audio, captureStarted: false, interruptPending: false };
+      current.current = run;
+      setDiagnostics(run.audio.diagnostics());
+      await run.audio.resume();
+      if (current.current === run) await bridge.startVoice();
+    } catch {
+      if (current.current === run) stop('Could not start the voice test. Check your default playback device and try again.');
+    }
+  }
+
+  async function toggleMute() {
+    const run = current.current;
+    if (!bridge || !status || !run || !micReady) return;
+    const muted = !status.muted;
+    if (muted) run.audio.mute(true);
+    try {
+      await bridge.muteVoice(status.id, muted);
+      if (!muted && current.current === run) run.audio.mute(false);
+    } catch {
+      stop('Could not update microphone state. The voice test stopped.');
+    }
+  }
+
+  function interrupt() {
+    const run = current.current;
+    if (!run || !status || run.interruptPending) return;
+    run.interruptPending = true;
+    run.audio.clear(true);
+    setDiagnostics(run.audio.diagnostics());
+    void bridge?.interruptVoice(status.id).catch(() => stop('Could not cancel playback. The voice test stopped.'));
+  }
+
+  async function setPresentation(mode: Presentation) {
+    current.current?.audio.prepareForResize();
+    await bridge?.setPresentation(mode);
+  }
+
+  return { bridge, setPresentation, snapshot, status, problem: problem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
+    starting, micReady, diagnostics, start, stop, toggleMute, interrupt };
+}
