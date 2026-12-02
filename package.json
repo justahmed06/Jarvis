@@ -1,7 +1,7 @@
 {
   "name": "jarvis-agent",
   "version": "1.0.0",
-  "description": "Jarvis - Gemini-powered supervised agentic workspace companion",
+  "description": "Jarvis Windows desktop companion with Gemini Live voice",
   "type": "module",
   "scripts": {
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
@@ -39,5 +39,6 @@
     "typescript": "^5.7.3",
     "vite": "^6.1.1",
     "vitest": "^3.0.6"
-  }
+  },
+  "license": "AGPL-3.0-only"
 }
