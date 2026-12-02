@@ -1,5 +1,7 @@
 # ADR 001 · Windows desktop trust boundary
 
+The voice feasibility harness extends the isolated shell with a session-scoped microphone grant and narrow audio IPC. The [voice test decision and acceptance checklist](GEMINI_LIVE_FEASIBILITY.md) records the conditions for that extension. The original shell decision follows.
+
 **Accepted for the desktop foundation.** The approved scope is J02-01 in the Phase 0 discovery report.
 
 Electron 45 runs a local React entry point with renderer sandboxing, context isolation, Node integration disabled and an in-memory session partition. Main serves only the generated HTML, JavaScript and CSS over a private app scheme with a restrictive CSP. The window denies permission checks and requests, display capture, navigation and popups. Main owns the provider status and validates the sender window, top frame, exact URL and empty argument list on every IPC request. The preload bridge exposes the status read operation alone.
