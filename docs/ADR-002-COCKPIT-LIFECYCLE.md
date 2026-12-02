@@ -16,6 +16,9 @@ Audio diagnostics now count underruns where PCM was already in the renderer queu
 
 ## Windows acceptance gate
 
+**Passed on the EliteBook at `bbb1209`.** The Product Owner confirmed that Jarvis kept speaking uninterrupted across mode switches and correctly recalled the code word in the same conversation. The acceptance report did not include diagnostic counters.
+
+
 From this branch run `npm.cmd ci`, set `$env:JARVIS_DESKTOP_ENV_FILE = 'D:\Jarvis\.env'` if needed, then run `npm.cmd run desktop`. Use your usual headset.
 
 1. Open Settings and switch modes before Start. Windows should show no microphone use.

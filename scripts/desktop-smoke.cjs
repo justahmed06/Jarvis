@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, readdirSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, ipcMain } = require('electron');
 
 // Test-host injection only. Exercise the production session, IPC and Web Audio code
 // with Chromium's synthetic microphone and a socket-free provider transport.
@@ -22,6 +22,15 @@ live.LiveVoiceSession = class extends live.LiveVoiceSession {
     });
   }
 };
+
+const cockpitFixturePaths = new Set(['/index.html', '/settings.html']);
+const registerIpc = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, handler) => registerIpc(channel, (event, ...args) => {
+  if (channel === 'cockpit:get' && cockpitFixturePaths.delete(new URL(event.senderFrame.url).pathname)) {
+    throw new Error('Synthetic initial cockpit fetch failure');
+  }
+  return handler(event, ...args);
+});
 
 const profile = mkdtempSync(path.join(tmpdir(), 'jarvis-desktop-smoke-'));
 app.setPath('userData', profile);
@@ -70,6 +79,14 @@ async function smoke() {
     'getCockpit', 'onCockpit', 'setPresentation', 'openSettings', 'captureReady',
     'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
   ]);
+  await until(() => contents.executeJavaScript(
+    "document.querySelector('[role=alert]')?.textContent === 'Desktop status unavailable.'",
+  ), 'primary displays initial fetch failure');
+  await contents.executeJavaScript("window.jarvisDesktop.setPresentation('companion')");
+  await until(() => contents.executeJavaScript(
+    "!document.querySelector('[role=alert]') && document.querySelector('h1')?.textContent === 'Jarvis Companion'",
+  ), 'primary clears error after accepted snapshot');
+  await contents.executeJavaScript("window.jarvisDesktop.setPresentation('command')");
   const initialStatus = await contents.executeJavaScript('window.jarvisDesktop.getSessionStatus()');
   assert.deepEqual(Object.keys(initialStatus).sort(), ['id', 'interruptions', 'model', 'muted', 'provider', 'turns', 'voice']);
   assert.equal(initialStatus.provider, 'disconnected');
@@ -254,8 +271,13 @@ async function smokeContinuity(window, checkPermission) {
     isMainFrame: true, requestingUrl: pc.getURL(), mediaType: 'audio',
   }), false, 'Settings cannot capture even with voice live');
   assert.deepEqual(await pc.executeJavaScript('window.jarvisSettings.getCockpit()'), await snapshot());
+  await until(() => pc.executeJavaScript(
+    "document.querySelector('[role=alert]')?.textContent === 'Session status unavailable.'",
+  ), 'settings displays initial fetch failure');
   await switchTo('command');
-  await until(async () => (await pc.executeJavaScript('window.jarvisSettings.getCockpit()')).mode === 'command', 'settings sees presentation change');
+  await until(() => pc.executeJavaScript(
+    "!document.querySelector('[role=alert]') && document.body.textContent.includes('Session 1')",
+  ), 'settings clears error after accepted snapshot');
   panel.close();
   for (let i = 0; i < 5; i++) { await switchTo('command'); await switchTo('companion'); }
   await switchTo('command');

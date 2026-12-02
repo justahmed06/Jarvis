@@ -40,11 +40,15 @@ export class WindowPresentation {
   }
 
   recoverPosition = () => {
-    if (!this.window.isDestroyed() && this.mode === 'companion') this.place(this.window.getBounds());
+    if (!this.window.isDestroyed() && !this.window.isMaximized()) this.place(this.window.getBounds());
   };
 
   private place(bounds: Rectangle) {
     const area = this.screen.getDisplayMatching(bounds).workArea;
-    this.window.setBounds(clampBounds(bounds, area));
+    const clamped = clampBounds(bounds, area);
+    const current = this.window.getBounds();
+    if (clamped.x !== current.x || clamped.y !== current.y || clamped.width !== current.width || clamped.height !== current.height) {
+      this.window.setBounds(clamped);
+    }
   }
 }
