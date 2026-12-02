@@ -5,7 +5,7 @@ import '../../client/index.css';
 import './shell.css';
 
 function PrimaryWindow() {
-  const { bridge, snapshot, status, problem, setProblem, starting, micReady, diagnostics, start, stop, toggleMute, interrupt } = useVoiceController();
+  const { bridge, setPresentation, snapshot, status, problem, setProblem, starting, micReady, diagnostics, start, stop, toggleMute, interrupt } = useVoiceController();
   const compact = snapshot?.mode === 'companion';
   const windowError = () => setProblem('Could not update the desktop window.');
   const connected = status?.provider === 'live';
@@ -21,7 +21,7 @@ function PrimaryWindow() {
     <main className={compact ? "desktop-shell compact" : "desktop-shell"}>
       <header>
         <h1>{compact ? 'Jarvis Companion' : 'Jarvis Command Center'}</h1>
-        <button onClick={() => void bridge?.setPresentation(compact ? 'command' : 'companion').catch(windowError)}>
+        <button onClick={() => void setPresentation(compact ? 'command' : 'companion').catch(windowError)}>
           {compact ? 'Command Center' : 'Floating Companion'}
         </button>
         <button onClick={() => void bridge?.openSettings().catch(windowError)}>Settings</button>
@@ -46,6 +46,7 @@ function PrimaryWindow() {
         <p>Latest reply playback latency estimate {diagnostics.playbackLatencyMs === undefined ? 'pending' : `${diagnostics.playbackLatencyMs} ms`} from audio receipt to device presentation.</p>
         <p>Queued audio {diagnostics.queuedMs} ms. Peak {diagnostics.peakQueuedMs} ms. Peak reserved buffer {Math.ceil(diagnostics.peakReservedBytes / 1024)} KiB.</p>
         <p>Playback underruns {diagnostics.underruns}. Longest underrun {diagnostics.longestGapMs} ms. Manual interruptions {diagnostics.manualInterruptions}.</p>
+        <p>Underruns with audio already queued {diagnostics.queuedUnderruns}. Underruns with audio received after the playback deadline {diagnostics.lateAudioUnderruns}.</p>
         <p>Overflowed turns {diagnostics.overflowTurns}. Dropped playback chunks {diagnostics.droppedChunks}. Dropped microphone frames {diagnostics.droppedMicFrames}.</p>
       </section>}
       {!!diagnostics?.overflowTurns && <p role="status">Playback reached its queue limit and shortened a reply. Ask for a shorter answer or interrupt playback.</p>}

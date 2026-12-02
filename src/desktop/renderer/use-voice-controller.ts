@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { Presentation } from '../session-status.cjs';
 import { VoiceAudio } from './audio.js';
 import { useCockpit } from './use-cockpit.js';
 
@@ -121,6 +122,11 @@ export function useVoiceController() {
     void bridge?.interruptVoice(status.id).catch(() => stop('Could not cancel playback. The voice test stopped.'));
   }
 
-  return { bridge, snapshot, status, problem: problem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
+  async function setPresentation(mode: Presentation) {
+    current.current?.audio.prepareForResize();
+    await bridge?.setPresentation(mode);
+  }
+
+  return { bridge, setPresentation, snapshot, status, problem: problem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
     starting, micReady, diagnostics, start, stop, toggleMute, interrupt };
 }

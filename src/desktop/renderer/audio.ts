@@ -74,13 +74,21 @@ export class VoiceAudio {
     if (!accepted) this.reportDiagnostics();
   }
 
-  private pump() {
+  prepareForResize() {
+    if (this.pumpTimer === undefined) return;
+    clearTimeout(this.pumpTimer);
+    // Submit already buffered PCM before native sizing can delay the renderer.
+    // This changes neither the audio start time nor the normal pump horizon.
+    this.pump(0.35);
+  }
+
+  private pump(lookahead?: number) {
     this.pumpTimer = undefined;
     if (this.closed) return;
-    let chunk = this.queue.takeReady(this.playback.currentTime);
+    let chunk = this.queue.takeReady(this.playback.currentTime, lookahead);
     while (chunk) {
       this.schedule(chunk);
-      chunk = this.queue.takeReady(this.playback.currentTime);
+      chunk = this.queue.takeReady(this.playback.currentTime, lookahead);
     }
     const delay = this.queue.nextPumpDelay(this.playback.currentTime);
     if (delay !== undefined) this.pumpTimer = setTimeout(() => this.pump(), delay);

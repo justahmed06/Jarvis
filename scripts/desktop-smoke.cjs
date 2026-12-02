@@ -201,6 +201,7 @@ async function smokeContinuity(window, checkPermission) {
     window.fixtureStarts = 0;
     window.fixtureEnds = 0;
     window.fixtureStops = 0;
+    window.fixtureTimeline = [];
     const devices = navigator.mediaDevices;
     const originalCapture = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async constraints => {
@@ -214,7 +215,11 @@ async function smokeContinuity(window, checkPermission) {
       const stop = source.stop.bind(source);
       source.stop = (...args) => { window.fixtureStops++; return stop(...args); };
       const start = source.start.bind(source);
-      source.start = (...args) => { window.fixtureStarts++; return start(...args); };
+      source.start = (when, ...args) => {
+        window.fixtureStarts++;
+        window.fixtureTimeline.push({ when, duration: source.buffer.duration });
+        return start(when, ...args);
+      };
       source.addEventListener('ended', () => window.fixtureEnds++);
       return source;
     }; undefined
@@ -223,13 +228,21 @@ async function smokeContinuity(window, checkPermission) {
   await until(async () => (await snapshot()).micReady && fixture.micPackets > 0, 'synthetic microphone ready');
   const before = await snapshot();
   await contents.executeJavaScript('window.jarvisDesktop.startVoice()');
-  const packet = Buffer.alloc(9600).toString('base64'); // 200 ms per packet
-  for (let i = 0; i < 12; i++) {
-    fixture.receive({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: packet } }] } } });
-  }
+  const packetCount = 120;
+  const packet = Buffer.alloc(960).toString('base64'); // 20 ms per packet
+  const parts = Array.from({ length: packetCount }, () => ({
+    inlineData: { mimeType: 'audio/pcm;rate=24000', data: packet },
+  }));
+  fixture.receive({ serverContent: { modelTurn: { parts } } });
   fixture.receive({ serverContent: { turnComplete: true } });
-  await until(() => contents.executeJavaScript('window.fixtureStarts > 0'), 'playback started');
-  await switchTo('companion');
+  await until(() => contents.executeJavaScript('window.fixtureStarts >= 6'), 'playback started');
+  // Stall only the renderer's control thread. The real Web Audio clock keeps running.
+  await contents.executeJavaScript(`
+    Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Floating Companion').click();
+    const resumeAt = performance.now() + 225;
+    while (performance.now() < resumeAt) {}
+  `, true);
+  await until(async () => (await snapshot()).mode === 'companion', 'native mode switch');
   assert.equal((await snapshot()).mode, 'companion');
   const panel = await open();
   assert.equal(await open(), panel, 'reopening settings should focus the existing window');
@@ -247,8 +260,13 @@ async function smokeContinuity(window, checkPermission) {
   for (let i = 0; i < 5; i++) { await switchTo('command'); await switchTo('companion'); }
   await switchTo('command');
   assert.deepEqual(window.getBounds(), initialBounds);
-  await until(() => contents.executeJavaScript('window.fixtureEnds === 12'), 'complete playback across switches');
-  assert.deepEqual(await contents.executeJavaScript('[window.fixtureStreams.length, window.fixtureStarts, window.fixtureStops]'), [1, 12, 0]);
+  await until(() => contents.executeJavaScript('window.fixtureEnds === ' + packetCount), 'complete playback across switches');
+  assert.deepEqual(await contents.executeJavaScript('[window.fixtureStreams.length, window.fixtureStarts, window.fixtureStops]'), [1, packetCount, 0]);
+  const timeline = await contents.executeJavaScript('window.fixtureTimeline');
+  const gapMs = Math.round(1000 * Math.max(0, ...timeline.slice(1).map(({ when }, i) =>
+    when - timeline[i].when - timeline[i].duration)));
+  console.log('Mode-switch stress: 225 ms renderer delay, largest scheduled audio gap ' + gapMs + ' ms');
+  assert.equal(gapMs, 0, 'queued audio should play continuously during a mode switch');
   const after = await snapshot();
   assert.equal(after.voice.id, before.voice.id);
   assert.equal(after.voice.turns, 1);
@@ -272,7 +290,7 @@ async function smokeContinuity(window, checkPermission) {
   await closed;
   assert.equal(reopened.isDestroyed(), true);
   assert.equal(fixture.closes, 2);
-  console.log('Shared lifecycle passed: one stream and connection across mode changes, all 12 buffers played, settings isolated, capture and transport released');
+  console.log('Shared lifecycle passed: one stream and connection across mode changes, all 120 buffers played, settings isolated, capture and transport released');
 }
 
 void smoke().catch((error) => {
