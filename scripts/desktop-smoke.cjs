@@ -86,7 +86,18 @@ async function smoke() {
   await until(() => contents.executeJavaScript(
     "!document.querySelector('[role=alert]') && document.querySelector('h1')?.textContent === 'Jarvis Companion'",
   ), 'primary clears error after accepted snapshot');
-  await contents.executeJavaScript("window.jarvisDesktop.setPresentation('command')");
+  assert.ok(window.getContentBounds().y > window.getBounds().y, 'Companion keeps a native title bar');
+  assert.ok(window.isMinimizable() && window.isMaximizable() && window.isClosable(), 'native window controls are retained');
+  const restore = await contents.executeJavaScript(`
+    (() => {
+      const button = document.querySelector('button[aria-label="Command Center"]');
+      const bounds = button.getBoundingClientRect();
+      return { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) };
+    })()
+  `);
+  contents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...restore });
+  contents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...restore });
+  await until(() => contents.executeJavaScript("document.querySelector('h1')?.textContent === 'Command Center'"), 'Companion control restores Command Center');
   const initialStatus = await contents.executeJavaScript('window.jarvisDesktop.getSessionStatus()');
   assert.deepEqual(Object.keys(initialStatus).sort(), ['id', 'interruptions', 'model', 'muted', 'provider', 'turns', 'voice']);
   assert.equal(initialStatus.provider, 'disconnected');

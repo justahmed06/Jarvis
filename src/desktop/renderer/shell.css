@@ -150,8 +150,6 @@ h1 { font-size: 1.17rem; font-weight: 600; }
   padding: 9px 12px;
 }
 .companion-header {
-  -webkit-app-region: drag;
-  app-region: drag;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -160,7 +158,7 @@ h1 { font-size: 1.17rem; font-weight: 600; }
 }
 .companion-header h1 { color: #d7e6ef; font-size: .95rem; }
 .companion-header h1 svg { color: var(--accent); }
-.companion-header button { -webkit-app-region: no-drag; app-region: no-drag; min-height: 27px; width: 28px; }
+.companion-header button { min-height: 27px; width: 28px; }
 .companion-body { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 9px; margin: 4px 0; }
 .companion-info .voice-state, .companion-info .voice-controls { justify-content: flex-start; }
 .companion-info .voice-state { font-size: 1.28rem; margin-bottom: 1px; }

@@ -23,7 +23,7 @@ The first baseline launch took 4,341 ms. Subsequent baseline launches took 382 m
 
 ## EliteBook acceptance
 
-1. Run `npm.cmd ci` and `npm.cmd run desktop` from the PR branch on Windows. If needed, set `$env:JARVIS_DESKTOP_ENV_FILE = 'D:\Jarvis\.env'` before launching. Open and close Live Context, switch both modes and drag the Companion by its header. Verify Windows shows no microphone use before **Start voice**.
+1. Run `npm.cmd ci` and `npm.cmd run desktop` from the PR branch on Windows. If needed, set `$env:JARVIS_DESKTOP_ENV_FILE = 'D:\Jarvis\.env'` before launching. Open and close Live Context, switch both modes and drag the Companion by its Windows title bar. Verify the Command Center button in the content header still works. Verify Windows shows no microphone use before **Start voice**.
 2. Start voice with your headset. Ask Jarvis to remember “cedar,” then count to twelve. Verify **Listening**, **Processing** when the provider reports it, and **Speaking** during audio. Open **Reply captions** in Companion and watch the real response appear. Switch repeatedly in both directions mid-reply. Verify the full count, the same session ID and correct recall.
 3. Interrupt a reply, confirm audio and its caption clear, then ask a new question. Mute, switch modes and confirm mute persists. Press **Stop** and verify Windows releases the microphone and session captions clear.
 4. Disable Windows animation effects and rerun a reply. Check the orb is static and status still updates. Use Tab, Enter and Space to navigate controls. Record gaps or unexpected behavior with the Audio diagnostics counters, device names and display scale. Keep keys, recordings and transcripts out of the report.
