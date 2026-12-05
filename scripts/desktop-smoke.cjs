@@ -126,7 +126,7 @@ async function smoke() {
   })()`), true);
   assert.equal(await contents.executeJavaScript(`new Promise((resolve) => {
     const check = () => {
-      if (document.querySelector('[role=status]')?.textContent === 'Provider disconnected') resolve(true);
+      if (document.querySelector('[role=status]')?.textContent === 'Ready to connect') resolve(true);
       else requestAnimationFrame(check);
     };
     check();
@@ -219,6 +219,12 @@ async function smokeContinuity(window, checkPermission) {
     window.fixtureEnds = 0;
     window.fixtureStops = 0;
     window.fixtureTimeline = [];
+    // Make state and signal assertions independent of the host motion setting.
+    const originalMatchMedia = window.matchMedia.bind(window);
+    const motion = new EventTarget();
+    motion.matches = false;
+    window.fixtureMotion = motion;
+    window.matchMedia = query => query === '(prefers-reduced-motion: reduce)' ? motion : originalMatchMedia(query);
     const devices = navigator.mediaDevices;
     const originalCapture = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async constraints => {
@@ -241,18 +247,29 @@ async function smokeContinuity(window, checkPermission) {
       return source;
     }; undefined
   `);
-  await click('Start voice test');
+  await click('Start voice');
   await until(async () => (await snapshot()).micReady && fixture.micPackets > 0, 'synthetic microphone ready');
   const before = await snapshot();
   await contents.executeJavaScript('window.jarvisDesktop.startVoice()');
+  const checkState = state => until(() => contents.executeJavaScript(
+    'document.querySelector(".orb").dataset.state === ' + JSON.stringify(state),
+  ), 'voice presentation reaches ' + state);
+  await checkState('listening');
+  fixture.receive({ serverContent: { outputTranscription: { text: 'Fixture reply' } } });
+  await checkState('processing');
+  await until(() => contents.executeJavaScript("document.querySelector('.reply-card').textContent.includes('Fixture reply')"), 'initial caption');
   const packetCount = 120;
-  const packet = Buffer.alloc(960).toString('base64'); // 20 ms per packet
+  const samples = Buffer.alloc(960); // 20 ms per packet
+  for (let sample = 0; sample < 480; sample++) samples.writeInt16LE(Math.round(Math.sin(sample / 8) * 1300), sample * 2);
+  const packet = samples.toString('base64');
   const parts = Array.from({ length: packetCount }, () => ({
     inlineData: { mimeType: 'audio/pcm;rate=24000', data: packet },
   }));
-  fixture.receive({ serverContent: { modelTurn: { parts } } });
+  fixture.receive({ serverContent: { modelTurn: { parts }, outputTranscription: { text: ' continues.' } } });
   fixture.receive({ serverContent: { turnComplete: true } });
   await until(() => contents.executeJavaScript('window.fixtureStarts >= 6'), 'playback started');
+  await checkState('speaking');
+  await until(() => contents.executeJavaScript('parseFloat(document.querySelector(".orb").style.getPropertyValue("--signal")) > 0'), 'orb reacts to nonzero output PCM');
   // Stall only the renderer's control thread. The real Web Audio clock keeps running.
   await contents.executeJavaScript(`
     Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Floating Companion').click();
@@ -261,6 +278,8 @@ async function smokeContinuity(window, checkPermission) {
   `, true);
   await until(async () => (await snapshot()).mode === 'companion', 'native mode switch');
   assert.equal((await snapshot()).mode, 'companion');
+  await click('Reply captions');
+  await until(() => contents.executeJavaScript("!document.querySelector('#companion-caption').hidden && document.querySelector('#companion-caption').textContent === 'Fixture reply continues.'"), 'expanded companion keeps progressive captions');
   const panel = await open();
   assert.equal(await open(), panel, 'reopening settings should focus the existing window');
   assert.equal(panel.getTitle(), 'Jarvis Control Panel');
@@ -296,7 +315,12 @@ async function smokeContinuity(window, checkPermission) {
   assert.ok(after.revision > before.revision);
   assert.equal(fixture.connects, 1);
   assert.equal(fixture.closes, 0);
+  await contents.executeJavaScript("window.fixtureMotion.matches = true; window.fixtureMotion.dispatchEvent(new Event('change'))");
+  await until(() => contents.executeJavaScript("document.querySelector('.orb').dataset.animate === 'false'"), 'reduced motion disables orb animation');
+  await click('Interrupt');
+  await until(() => contents.executeJavaScript("document.querySelector('.reply-card').textContent.includes('No captions received yet.')"), 'interrupt clears captions');
   await click('Mute');
+  await checkState('muted');
   await until(async () => (await snapshot()).voice.muted, 'mute acknowledged');
   await switchTo('companion');
   assert.equal(await contents.executeJavaScript('window.fixtureStreams[0].getAudioTracks()[0].enabled'), false);
@@ -304,7 +328,8 @@ async function smokeContinuity(window, checkPermission) {
   await until(async () => !(await snapshot()).micReady, 'Stop releases capture');
   assert.equal(await contents.executeJavaScript('window.fixtureStreams[0].getAudioTracks()[0].readyState'), 'ended');
   assert.equal(fixture.closes, 1);
-  await click('Reconnect (new conversation)');
+  await checkState('disconnected');
+  await click('Reconnect');
   await until(async () => (await snapshot()).micReady, 'fresh session ready');
   const reopened = await open();
   const closed = new Promise(resolve => reopened.once('closed', resolve));

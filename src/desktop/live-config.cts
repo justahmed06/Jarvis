@@ -9,6 +9,7 @@ export interface LiveConfig {
   key: string;
   voice?: string;
   personality: string;
+  captions?: boolean;
 }
 
 export function readLiveConfig(): LiveConfig {
@@ -26,5 +27,6 @@ export function readLiveConfig(): LiveConfig {
   const voice = LIVE_VOICES.find((name) => name.toLowerCase() === requestedVoice);
   const personality = (process.env.JARVIS_VOICE_PERSONALITY || file.JARVIS_VOICE_PERSONALITY || '').trim().slice(0, 400)
     || DEFAULT_PERSONALITY;
-  return { model, key: key === 'your_gemini_api_key_here' ? '' : key, voice, personality };
+  const captions = (process.env.JARVIS_LIVE_CAPTIONS ?? file.JARVIS_LIVE_CAPTIONS)?.trim() !== '0';
+  return { model, captions, key: key === 'your_gemini_api_key_here' ? '' : key, voice, personality };
 }

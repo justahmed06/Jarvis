@@ -2,12 +2,24 @@ import workletUrl from './capture.worklet.js?url';
 import { decodePcm16, encodePcm16 } from './pcm.js';
 import { PlaybackQueue, PLAYBACK_RATE } from './playback-queue.js';
 
+function signalLevel(samples: Float32Array, start = 0, count = samples.length) {
+  let squares = 0;
+  let measured = 0;
+  for (let index = start; index < Math.min(start + count, samples.length); index += 4) {
+    squares += samples[index] ** 2;
+    measured++;
+  }
+  return measured ? Math.min(1, Math.sqrt(squares / measured) * 4) : 0;
+}
+
 export class VoiceAudio {
   private playback = new AudioContext({ sampleRate: PLAYBACK_RATE });
   private input = new AudioContext({ sampleRate: 16_000 });
   private stream?: MediaStream;
   private capture?: AudioWorkletNode;
-  private sources = new Set<AudioBufferSourceNode>();
+  private sources = new Map<AudioBufferSourceNode, number>();
+  private inputLevel = 0;
+  private lastInputFrame = -Infinity;
   private queue = new PlaybackQueue();
   private pumpTimer?: ReturnType<typeof setTimeout>;
   private playbackLatencyMs?: number;
@@ -49,7 +61,11 @@ export class VoiceAudio {
       }
       void (async () => {
         try {
-          if (!this.closed && !this.muted && this.epoch === data.epoch) await send(encodePcm16(data.samples));
+          if (!this.closed && !this.muted && this.epoch === data.epoch) {
+            this.inputLevel = signalLevel(data.samples);
+            this.lastInputFrame = performance.now();
+            await send(encodePcm16(data.samples));
+          }
         } catch {
           if (!this.closed) onEnded();
         } finally {
@@ -63,6 +79,7 @@ export class VoiceAudio {
 
   mute(muted: boolean) {
     this.muted = muted;
+    this.inputLevel = 0;
     this.stream?.getAudioTracks().forEach((track) => { track.enabled = !muted; });
     this.capture?.port.postMessage({ enabled: !muted, epoch: ++this.epoch });
   }
@@ -101,7 +118,7 @@ export class VoiceAudio {
     const source = this.playback.createBufferSource();
     source.buffer = buffer;
     source.connect(this.playback.destination);
-    this.sources.add(source);
+    this.sources.set(source, start);
     source.onended = () => {
       source.disconnect();
       this.sources.delete(source);
@@ -116,6 +133,21 @@ export class VoiceAudio {
         : performance.now() + (start - this.playback.currentTime + this.playback.baseLatency + (this.playback.outputLatency ?? 0)) * 1000;
       this.playbackLatencyMs = Math.max(0, Math.round(presentationMs - receivedAt));
     }
+  }
+
+  visualFrame(measureLevel: boolean) {
+    const now = this.playback.currentTime;
+    for (const [source, start] of this.sources) {
+      const buffer = source.buffer!;
+      if (now >= start && now < start + buffer.duration) {
+        return {
+          speaking: this.playback.state === 'running',
+          level: measureLevel ? signalLevel(buffer.getChannelData(0), Math.floor((now - start) * buffer.sampleRate), 320) : 0,
+        };
+      }
+    }
+    const recentInput = !this.muted && performance.now() - this.lastInputFrame < 120;
+    return { speaking: false, level: measureLevel && recentInput ? this.inputLevel : 0 };
   }
 
   finishTurn() {
@@ -143,7 +175,7 @@ export class VoiceAudio {
     if (manual) this.manualInterruptions++;
     clearTimeout(this.pumpTimer);
     this.pumpTimer = undefined;
-    for (const source of this.sources) {
+    for (const source of this.sources.keys()) {
       source.onended = null;
       source.stop();
       source.disconnect();

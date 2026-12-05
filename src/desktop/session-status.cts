@@ -12,6 +12,8 @@ export interface DesktopSessionStatus {
 export type VoiceEvent =
   | { type: 'status'; status: DesktopSessionStatus }
   | { type: 'audio'; id: number; pcm: Uint8Array }
+  | { type: 'caption'; id: number; text: string }
+  | { type: 'processing'; id: number; active: boolean }
   | { type: 'turn-ended'; id: number }
   | { type: 'clear'; id: number; reason: 'barge-in' | 'manual' | 'session-ended' };
 

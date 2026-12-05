@@ -4,13 +4,13 @@ import { CAPTURE_BYTES, LiveVoiceSession, SESSION_LIMIT_MS } from '../desktop/li
 import type { VoiceEvent } from '../desktop/session-status.cjs';
 import { decodePcm16, encodePcm16 } from '../desktop/renderer/pcm.js';
 
-function fixture() {
+function fixture(captions = true) {
   const events: VoiceEvent[] = [];
   const transport = { sendRealtimeInput: vi.fn(), close: vi.fn() };
   const callbacks: LiveCallbacks[] = [];
   const settings = vi.fn();
   const session = new LiveVoiceSession({
-    key: 'unit-fixture', model: 'gemini-3.8-live', voice: 'Kore', personality: 'Speak in a composed style.',
+    key: 'unit-fixture', model: 'gemini-3.8-live', voice: 'Kore', captions, personality: 'Speak in a composed style.',
   }, (event) => events.push(event),
     async (_key, params) => {
       callbacks.push(params.callbacks);
@@ -77,7 +77,7 @@ describe('Gemini Live voice session', () => {
     receive(audio);
     receive({ turnComplete: true });
     receive(audio);
-    const media = events.filter((event) => event.type !== 'status');
+    const media = events.filter((event) => event.type !== 'status' && event.type !== 'processing');
     expect(media.map((event) => event.type === 'clear' ? event.reason : event.type)).toEqual([
       'audio', 'barge-in', 'turn-ended', 'audio', 'manual', 'turn-ended', 'audio',
     ]);
@@ -98,7 +98,7 @@ describe('Gemini Live voice session', () => {
         receive(audio);
         receive({ ...audio, turnComplete: true });
         receive(audio);
-        const media = events.filter((event) => event.type !== 'status');
+        const media = events.filter((event) => event.type !== 'status' && event.type !== 'processing');
         expect(media.map((event) => event.type === 'clear' ? event.reason : event.type)).toEqual(['manual', 'turn-ended', 'audio']);
       } finally {
         session.stop();
@@ -115,10 +115,52 @@ describe('Gemini Live voice session', () => {
       receive({ ...audio, turnComplete: true });
       session.interrupt(session.snapshot().id);
       receive({ ...audio, turnComplete: true });
-      const media = events.filter((event) => event.type !== 'status');
+      const media = events.filter((event) => event.type !== 'status' && event.type !== 'processing');
       expect(media.map((event) => event.type === 'clear' ? event.reason : event.type)).toEqual([
         'audio', 'turn-ended', 'manual', 'audio', 'turn-ended',
       ]);
+    } finally {
+      session.stop();
+    }
+  });
+
+  it('streams bounded output captions and drops fragments from interrupted and obsolete turns', async () => {
+    const { session, settings, events, receive, callbacks, acknowledge } = fixture();
+    session.start();
+    await Promise.resolve();
+    acknowledge();
+    const id = session.snapshot().id;
+    try {
+      expect(settings).toHaveBeenCalledWith(expect.objectContaining({ outputAudioTranscription: {} }));
+      const caption = (text: string) => ({ outputTranscription: { text } });
+      receive(caption('Hello'));
+      receive({ ...audio, ...caption(' there') });
+      session.interrupt(id);
+      receive({ ...caption(' ignored'), turnComplete: true });
+      receive({ ...caption('x'.repeat(4050)), turnComplete: true });
+      receive({ ...caption('New reply'), turnComplete: true });
+      expect(events.filter(event => event.type === 'caption')).toEqual([
+        { type: 'caption', id, text: 'Hello' }, { type: 'caption', id, text: ' there' },
+        { type: 'caption', id, text: 'x'.repeat(4000) }, { type: 'caption', id, text: 'New reply' },
+      ]);
+      session.stop();
+      receive(caption('stale'), callbacks[0]);
+      expect(events.filter(event => event.type === 'caption')).toHaveLength(4);
+    } finally {
+      session.stop();
+    }
+  });
+
+  it('keeps audio available when output captions are disabled', async () => {
+    const { session, settings, events, receive, acknowledge } = fixture(false);
+    session.start();
+    await Promise.resolve();
+    acknowledge();
+    try {
+      expect(settings.mock.calls[0][0].outputAudioTranscription).toBeUndefined();
+      receive({ ...audio, outputTranscription: { text: 'ignored' } });
+      expect(events.some(event => event.type === 'audio')).toBe(true);
+      expect(events.some(event => event.type === 'caption')).toBe(false);
     } finally {
       session.stop();
     }
