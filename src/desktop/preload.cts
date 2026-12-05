@@ -10,6 +10,9 @@ const bridge: JarvisDesktop = {
     return () => ipcRenderer.removeListener('cockpit:changed', receive);
   },
   setPresentation: (...args: [Presentation]) => ipcRenderer.invoke('cockpit:presentation', ...args),
+  setCompanionExpanded: (...args: [boolean]) => ipcRenderer.invoke('cockpit:expand', ...args),
+  setCompanionPinned: (...args: [boolean]) => ipcRenderer.invoke('cockpit:pin', ...args),
+  closeCompanion: (...args: []) => ipcRenderer.invoke('cockpit:close-companion', ...args),
   openSettings: (...args: []) => ipcRenderer.invoke('cockpit:settings', ...args),
   captureReady: (...args: [number]) => ipcRenderer.invoke('voice:capture-ready', ...args),
   getSessionStatus: (...args: []) => ipcRenderer.invoke('session:get-status', ...args),

@@ -1,4 +1,4 @@
-import type { BrowserWindow, Rectangle, Screen } from 'electron';
+import type { BaseWindow, Rectangle, Screen, WebContentsView } from 'electron';
 import type { Presentation } from './session-status.cjs';
 
 export function clampBounds(bounds: Rectangle, area: Rectangle): Rectangle {
@@ -13,42 +13,75 @@ export function clampBounds(bounds: Rectangle, area: Rectangle): Rectangle {
 
 export class WindowPresentation {
   mode: Presentation = 'command';
-  private normal?: Rectangle;
-  private compact?: Rectangle;
-  private maximized = false;
+  expanded = false;
+  pinned = false;
+  private placed = false;
 
-  constructor(private window: BrowserWindow, private screen: Screen) {}
+  constructor(
+    private readonly command: BaseWindow,
+    private readonly companion: BaseWindow,
+    private readonly view: WebContentsView,
+    private readonly screen: Screen,
+  ) {
+    command.contentView.addChildView(view);
+    command.on('resize', this.layout);
+    companion.on('resize', this.layout);
+    this.layout();
+  }
+
+  get window() { return this.mode === 'command' ? this.command : this.companion; }
 
   switchTo(mode: Presentation) {
     if (mode === this.mode) return;
-    if (mode === 'companion') {
-      this.normal = this.window.getNormalBounds();
-      this.maximized = this.window.isMaximized();
-      const area = this.screen.getDisplayMatching(this.window.getBounds()).workArea;
-      if (this.maximized) this.window.unmaximize();
-      this.window.setMinimumSize(320, 200);
-      const bounds = this.compact ?? { x: area.x + area.width - 416, y: area.y + area.height - 292, width: 400, height: 276 };
-      this.place(bounds);
-    } else {
-      this.compact = this.window.getBounds();
-      this.window.setMinimumSize(420, 360);
-      if (this.normal) this.place(this.normal);
-      if (this.maximized) this.window.maximize();
+    const previous = this.window;
+    if (mode === 'companion' && !this.placed) {
+      const area = this.screen.getDisplayMatching(previous.getBounds()).workArea;
+      const { width, height } = this.companion.getBounds();
+      this.place(this.companion, { x: area.x + area.width - width - 24, y: area.y + area.height - height - 24, width, height });
+      this.placed = true;
     }
     this.mode = mode;
-    this.window.setTitle(mode === 'command' ? 'Jarvis Command Center' : 'Jarvis Companion');
+    this.recoverPosition();
+    previous.contentView.removeChildView(this.view);
+    this.window.contentView.addChildView(this.view);
+    this.layout();
+    if (mode === 'companion') this.companion.showInactive();
+    else this.command.show(); // Explicitly restoring Command Center is a user action.
+    previous.hide();
+  }
+
+  setExpanded(expanded: boolean) {
+    if (this.mode !== 'companion' || this.expanded === expanded) return;
+    const previous = this.companion.getBounds();
+    const width = expanded ? 346 : 224;
+    const height = expanded ? 300 : 88;
+    this.expanded = expanded;
+    this.place(this.companion, { x: previous.x, y: previous.y, width, height });
+    this.layout();
+  }
+
+  setPinned(pinned: boolean) {
+    if (this.mode !== 'companion' || this.pinned === pinned) return;
+    this.companion.setAlwaysOnTop(pinned);
+    this.pinned = pinned;
   }
 
   recoverPosition = () => {
-    if (!this.window.isDestroyed() && !this.window.isMaximized()) this.place(this.window.getBounds());
+    const window = this.window;
+    if (!window.isDestroyed() && !window.isMaximized()) this.place(window, window.getBounds());
   };
 
-  private place(bounds: Rectangle) {
+  private layout = () => {
+    const { width, height } = this.window.getContentBounds();
+    this.view.setBounds({ x: 0, y: 0, width, height });
+  };
+
+  private place(window: BaseWindow, bounds: Rectangle) {
     const area = this.screen.getDisplayMatching(bounds).workArea;
     const clamped = clampBounds(bounds, area);
-    const current = this.window.getBounds();
+    const current = window.getBounds();
     if (clamped.x !== current.x || clamped.y !== current.y || clamped.width !== current.width || clamped.height !== current.height) {
-      this.window.setBounds(clamped);
+      window.setBounds(clamped);
     }
   }
 }

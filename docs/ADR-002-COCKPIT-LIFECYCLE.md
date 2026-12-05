@@ -1,6 +1,6 @@
 # ADR 002 · One primary window owns audio across presentations
 
-The Command Center and Floating Companion use one BrowserWindow, document and mounted voice controller. Electron main changes native bounds and publishes a revisioned snapshot. The control panel opens separately on demand. Switching layouts never starts a microphone, recreates an AudioContext, clears a buffer or reconnects Gemini.
+The Command Center and Floating Companion use one document and mounted voice controller. The initial implementation resized a single BrowserWindow. The frameless Companion uses a separate native BaseWindow, with the existing WebContentsView moved between the two shells. Electron main publishes a revisioned snapshot and the Control Panel opens separately on demand. Switching layouts never starts a microphone, recreates an AudioContext, clears a buffer or reconnects Gemini. Main closes the view and both shells when the primary experience closes.
 
 Main owns the provider, session identity, deadline, presentation and a public snapshot of actual capture readiness. The primary renderer acquires the microphone after explicit Start and reports readiness for the current session. Muting disables transmission. Stop releases the device. A stale readiness report cannot grant microphone permission. Subscribers register before requesting the initial snapshot and ignore older revisions.
 

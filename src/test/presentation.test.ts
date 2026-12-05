@@ -1,4 +1,4 @@
-import type { BrowserWindow, Screen } from 'electron';
+import type { BaseWindow, Screen, WebContentsView } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { clampBounds, WindowPresentation } from '../desktop/presentation.cjs';
 
@@ -8,13 +8,18 @@ describe('Primary window display recovery', () => {
 
   function fixture(maximized = false, destroyed = false, current = bounds) {
     const window = {
+      on: vi.fn(),
+      contentView: { addChildView: vi.fn() },
+      getContentBounds: () => ({ width: 960, height: 680 }),
       isMaximized: () => maximized,
       isDestroyed: () => destroyed,
       getBounds: vi.fn(() => current),
       setBounds: vi.fn(),
     };
     const screen = { getDisplayMatching: vi.fn(() => ({ workArea })) };
-    const presentation = new WindowPresentation(window as unknown as BrowserWindow, screen as unknown as Screen);
+    const host = window as unknown as BaseWindow;
+    const view = { setBounds: vi.fn() } as unknown as WebContentsView;
+    const presentation = new WindowPresentation(host, host, view, screen as unknown as Screen);
     return { window, presentation };
   }
 

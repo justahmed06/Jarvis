@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, protocol, screen, session, type IpcMainInvokeEvent } from 'electron';
+import { app, BaseWindow, BrowserWindow, ipcMain, protocol, screen, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readLiveConfig } from './live-config.cjs';
@@ -13,7 +13,6 @@ const home = 'jarvis://desktop/index.html';
 const partition = 'jarvis-desktop';
 const rendererDir = path.join(__dirname, '../desktop-renderer');
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
-let commandCenter: BrowserWindow | null = null;
 
 app.enableSandbox();
 protocol.registerSchemesAsPrivileged([
@@ -45,23 +44,24 @@ async function serveRenderer(request: Request): Promise<Response> {
 async function start(): Promise<void> {
   const desktopSession = session.fromPartition(partition);
   let panel: BrowserWindow | null = null;
+  let primary: WebContents | null = null;
   let presentation: WindowPresentation;
   let revision = 0;
   let micReady = false;
   function snapshot(): CockpitSnapshot {
-    return { revision, mode: presentation.mode, voice: voice.snapshot(), micReady };
+    return { revision, mode: presentation.mode, expanded: presentation.expanded, pinned: presentation.pinned, voice: voice.snapshot(), micReady };
   }
   function publish() {
     revision++;
-    for (const [window, url] of [[commandCenter, home], [panel, settingsUrl]] as const) {
-      if (window && !window.isDestroyed() && window.webContents.getURL() === url) {
-        window.webContents.send('cockpit:changed', snapshot());
+    for (const [contents, url] of [[primary, home], [panel?.webContents, settingsUrl]] as const) {
+      if (contents && !contents.isDestroyed() && contents.getURL() === url) {
+        contents.send('cockpit:changed', snapshot());
       }
     }
   }
 
   const voice = new LiveVoiceSession(readLiveConfig(), (event) => {
-    const contents = commandCenter?.webContents;
+    const contents = primary;
     if (contents && !contents.isDestroyed() && contents.getURL() === home) contents.send('voice:event', event);
     if (event.type === 'status') {
       if (event.status.provider !== 'live') micReady = false;
@@ -69,7 +69,7 @@ async function start(): Promise<void> {
     }
   });
   const canUseMicrophone = (contents: Electron.WebContents | null, topFrame: boolean, url?: string) =>
-    voice.canCapture() && topFrame && contents === commandCenter?.webContents && url === home;
+    voice.canCapture() && topFrame && contents === primary && url === home;
 
   desktopSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
     permission === 'media' && details.mediaType === 'audio'
@@ -84,7 +84,7 @@ async function start(): Promise<void> {
 
   function assertSender(event: IpcMainInvokeEvent, allowPanel = false) {
     const fromPanel = allowPanel && panel && event.sender === panel.webContents;
-    const contents = fromPanel ? panel?.webContents : commandCenter?.webContents;
+    const contents = fromPanel ? panel?.webContents : primary;
     const frame = event.senderFrame;
     if (!contents || !frame || event.sender !== contents || frame !== contents.mainFrame || frame.url !== (fromPanel ? settingsUrl : home)) {
       throw new Error('Session status request denied');
@@ -116,6 +116,16 @@ async function start(): Promise<void> {
     args.length === 1 && (args[0] === 'companion' || args[0] === 'command'), (mode) => {
     if (presentation.mode !== mode) { presentation.switchTo(mode); publish(); }
   });
+  const oneBoolean = (args: unknown[]): args is [boolean] => args.length === 1 && typeof args[0] === 'boolean';
+  handle('cockpit:expand', oneBoolean, expanded => {
+    if (presentation.mode === 'companion') { presentation.setExpanded(expanded); publish(); }
+  });
+  handle('cockpit:pin', oneBoolean, pinned => {
+    if (presentation.mode === 'companion') { presentation.setPinned(pinned); publish(); }
+  });
+  handle('cockpit:close-companion', noArgs, () => {
+    if (presentation.mode === 'companion') presentation.window.close();
+  });
   handle('voice:capture-ready', oneId, (id) => {
     const status = voice.snapshot();
     if (status.id === id && status.provider === 'live' && !micReady) { micReady = true; publish(); }
@@ -142,6 +152,15 @@ async function start(): Promise<void> {
     && args[1] instanceof Uint8Array && args[1].byteLength === CAPTURE_BYTES,
     (id: number, pcm: Uint8Array) => voice.sendAudio(id, pcm));
 
+  function webPreferences(preload: string) {
+    return { partition, preload: path.join(__dirname, preload), sandbox: true, contextIsolation: true,
+      nodeIntegration: false, webviewTag: false, devTools: false };
+  }
+  function secureNavigation(contents: WebContents) {
+    contents.on('will-frame-navigate', (event) => event.preventDefault());
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  }
+
   function createWindow(title: string, preload: string, width: number, height: number) {
     const window = new BrowserWindow({
       title, width, height,
@@ -149,40 +168,48 @@ async function start(): Promise<void> {
       minHeight: 360,
       show: false,
       backgroundColor: '#0f111a',
-      webPreferences: {
-        partition,
-        preload: path.join(__dirname, preload),
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        webviewTag: false,
-        devTools: false,
-      },
+      webPreferences: webPreferences(preload),
     });
     window.removeMenu();
     window.on('page-title-updated', event => event.preventDefault());
-    window.webContents.on('will-frame-navigate', (event) => event.preventDefault());
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    secureNavigation(window.webContents);
     return window;
   }
-  const window = createWindow('Jarvis Command Center', 'preload.cjs', 960, 680);
-  commandCenter = window;
-  presentation = new WindowPresentation(window, screen);
+  const command = new BaseWindow({
+    title: 'Jarvis Command Center', width: 960, height: 680, minWidth: 420, minHeight: 360,
+    show: false, autoHideMenuBar: true, backgroundColor: '#0b1018',
+  });
+  command.removeMenu();
+  const companion = new BaseWindow({
+    title: 'Jarvis Companion', width: 224, height: 88, frame: false, resizable: false,
+    maximizable: false, fullscreenable: false, show: false, backgroundColor: '#0b1018',
+  });
+  const view = new WebContentsView({ webPreferences: webPreferences('preload.cjs') });
+  const contents = view.webContents;
+  primary = contents;
+  secureNavigation(contents);
+  presentation = new WindowPresentation(command, companion, view, screen);
   screen.on('display-removed', presentation.recoverPosition);
   screen.on('display-metrics-changed', presentation.recoverPosition);
-  window.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+  contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) voice.stop();
   });
-  window.webContents.on('render-process-gone', () => window.destroy());
-  window.on('closed', () => {
+  contents.on('render-process-gone', () => presentation.window.destroy());
+  function shutdown() {
+    if (!primary) return;
+    primary = null;
     screen.removeListener('display-removed', presentation.recoverPosition);
     screen.removeListener('display-metrics-changed', presentation.recoverPosition);
-    commandCenter = null;
-    panel?.destroy();
     voice.stop();
-  });
-  await window.loadURL(home);
-  window.show();
+    if (!contents.isDestroyed()) contents.close();
+    if (!command.isDestroyed()) command.destroy();
+    if (!companion.isDestroyed()) companion.destroy();
+    panel?.destroy();
+  }
+  command.on('closed', shutdown);
+  companion.on('closed', shutdown);
+  await contents.loadURL(home);
+  command.show();
 }
 
 app.on('window-all-closed', () => app.quit());

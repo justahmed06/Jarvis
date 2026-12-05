@@ -3,7 +3,7 @@ import type { Presentation } from '../session-status.cjs';
 import { VoiceAudio } from './audio.js';
 import { useCockpit } from './use-cockpit.js';
 
-type Run = { audio: VoiceAudio; id?: number; captureStarted: boolean; interruptPending: boolean };
+type Run = { audio: VoiceAudio; id?: number; captureStarted: boolean; interruptPending: boolean; nextCaption: boolean };
 
 export function useVoiceController() {
   const bridge = window.jarvisDesktop;
@@ -13,6 +13,8 @@ export function useVoiceController() {
   const [starting, setStarting] = useState(false);
   const [micReady, setMicReady] = useState(false);
   const [diagnostics, setDiagnostics] = useState<ReturnType<VoiceAudio['diagnostics']>>();
+  const [caption, setCaption] = useState('');
+  const [processing, setProcessing] = useState(false);
   const current = useRef<Run | undefined>(undefined);
 
   function release() {
@@ -20,6 +22,8 @@ export function useVoiceController() {
     current.current = undefined;
     if (run) setDiagnostics(run.audio.diagnostics());
     run?.audio.close();
+    setCaption('');
+    setProcessing(false);
     setMicReady(false);
     setStarting(false);
   }
@@ -62,12 +66,21 @@ export function useVoiceController() {
       } else if (run && run.id === event.id) {
         if (event.type === 'clear') {
           run.audio.clear();
+          run.nextCaption = true;
+          setCaption('');
           if (event.reason === 'manual') run.interruptPending = false;
           setDiagnostics(run.audio.diagnostics());
         } else if (event.type === 'turn-ended') {
           run.audio.finishTurn();
+          run.nextCaption = true;
           setDiagnostics(run.audio.diagnostics());
-        } else if (!run.interruptPending) {
+        } else if (event.type === 'processing') {
+          setProcessing(event.active);
+        } else if (!run.interruptPending && event.type === 'caption') {
+          const fresh = run.nextCaption;
+          run.nextCaption = false;
+          setCaption(previous => fresh ? event.text : previous + event.text);
+        } else if (!run.interruptPending && event.type === 'audio') {
           run.audio.play(event.pcm);
         }
       }
@@ -90,7 +103,7 @@ export function useVoiceController() {
       const audio = new VoiceAudio(() => {
         if (current.current?.audio === audio) setDiagnostics(audio.diagnostics());
       });
-      run = { audio, captureStarted: false, interruptPending: false };
+      run = { audio, captureStarted: false, interruptPending: false, nextCaption: true };
       current.current = run;
       setDiagnostics(run.audio.diagnostics());
       await run.audio.resume();
@@ -118,6 +131,9 @@ export function useVoiceController() {
     if (!run || !status || run.interruptPending) return;
     run.interruptPending = true;
     run.audio.clear(true);
+    run.nextCaption = true;
+    setCaption('');
+    setProcessing(false);
     setDiagnostics(run.audio.diagnostics());
     void bridge?.interruptVoice(status.id).catch(() => stop('Could not cancel playback. The voice test stopped.'));
   }
@@ -127,6 +143,11 @@ export function useVoiceController() {
     await bridge?.setPresentation(mode);
   }
 
-  return { bridge, setPresentation, snapshot, status, problem: problem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
-    starting, micReady, diagnostics, start, stop, toggleMute, interrupt };
+  async function setCompanionExpanded(expanded: boolean) {
+    current.current?.audio.prepareForResize();
+    await bridge?.setCompanionExpanded(expanded);
+  }
+
+  return { bridge, setPresentation, setCompanionExpanded, snapshot, status, problem: problem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
+    caption, processing, current, starting, micReady, diagnostics, start, stop, toggleMute, interrupt };
 }
