@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, readdirSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BaseWindow, BrowserWindow, ipcMain, webContents } = require('electron');
 
 // Test-host injection only. Exercise the production session, IPC and Web Audio code
 // with Chromium's synthetic microphone and a socket-free provider transport.
@@ -35,7 +35,7 @@ ipcMain.handle = (channel, handler) => registerIpc(channel, (event, ...args) => 
 const profile = mkdtempSync(path.join(tmpdir(), 'jarvis-desktop-smoke-'));
 app.setPath('userData', profile);
 const origin = 'jarvis://desktop/index.html';
-const created = new Promise((resolve) => app.once('browser-window-created', (_event, window) => resolve(window)));
+const findHost = title => BaseWindow.getAllWindows().find(window => window.getTitle() === title);
 const displayMediaHandlers = new WeakMap();
 const permissionChecks = new WeakMap();
 const permissionRequests = new WeakMap();
@@ -67,27 +67,52 @@ app.on('before-quit', event => { if (!verified) event.preventDefault(); });
 require('../dist/desktop-main/main.cjs');
 
 async function smoke() {
-  const window = await created;
-  await new Promise((resolve) => window.once('show', resolve));
-  const contents = window.webContents;
+  await until(() => findHost('Jarvis Command Center')?.isVisible(), 'Command Center is visible');
+  const window = findHost('Jarvis Command Center');
+  const contents = webContents.getAllWebContents().find(contents => contents.getURL() === origin);
   assert.equal(contents.getURL(), origin);
   assert.equal(contents.getLastWebPreferences().sandbox, true);
   assert.equal(contents.getLastWebPreferences().contextIsolation, true);
   assert.equal(contents.getLastWebPreferences().nodeIntegration, false);
   assert.deepEqual(await contents.executeJavaScript('[typeof require, typeof process]'), ['undefined', 'undefined']);
   assert.deepEqual(await contents.executeJavaScript('Object.keys(window.jarvisDesktop)'), [
-    'getCockpit', 'onCockpit', 'setPresentation', 'openSettings', 'captureReady',
+    'getCockpit', 'onCockpit', 'setPresentation', 'setCompanionExpanded', 'setCompanionPinned', 'closeCompanion', 'openSettings', 'captureReady',
     'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
   ]);
   await until(() => contents.executeJavaScript(
     "document.querySelector('[role=alert]')?.textContent === 'Desktop status unavailable.'",
   ), 'primary displays initial fetch failure');
+  await contents.executeJavaScript(`
+    const nativeMatchMedia = window.matchMedia.bind(window);
+    const initialMotion = new EventTarget();
+    initialMotion.matches = false;
+    window.matchMedia = query => query === '(prefers-reduced-motion: reduce)' ? initialMotion : nativeMatchMedia(query);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    undefined
+  `);
   await contents.executeJavaScript("window.jarvisDesktop.setPresentation('companion')");
   await until(() => contents.executeJavaScript(
     "!document.querySelector('[role=alert]') && document.querySelector('h1')?.textContent === 'Jarvis Companion'",
   ), 'primary clears error after accepted snapshot');
-  assert.ok(window.getContentBounds().y > window.getBounds().y, 'Companion keeps a native title bar');
-  assert.ok(window.isMinimizable() && window.isMaximizable() && window.isClosable(), 'native window controls are retained');
+  const idleFrame = await contents.executeJavaScript("document.querySelector('canvas.orb').toDataURL()");
+  await until(async () => (await contents.executeJavaScript("document.querySelector('canvas.orb').toDataURL()")) !== idleFrame, 'visible idle orb breathes');
+  await contents.executeJavaScript(`
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    undefined
+  `);
+  const hiddenFrame = await contents.executeJavaScript("document.querySelector('canvas.orb').toDataURL()");
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.equal(await contents.executeJavaScript("document.querySelector('canvas.orb').toDataURL()"), hiddenFrame, 'hidden orb stops painting');
+  await contents.executeJavaScript("delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); undefined");
+  const companion = findHost('Jarvis Companion');
+  assert.ok(companion.isVisible() && !window.isVisible(), 'only the Companion shell is visible');
+  assert.ok(Math.abs(companion.getContentBounds().y - companion.getBounds().y) <= 1, 'Companion has no native title bar');
+  assert.equal(companion.contentView.children[0].webContents, contents, 'Companion owns the same WebContents');
+  assert.equal(companion.isAlwaysOnTop(), false);
+  assert.ok(window.isMinimizable() && window.isMaximizable() && window.isClosable(), 'Command Center retains native controls');
+  companion.focus();
   const restore = await contents.executeJavaScript(`
     (() => {
       const button = document.querySelector('button[aria-label="Command Center"]');
@@ -197,7 +222,7 @@ async function smoke() {
   } finally {
     otherWindow.destroy();
   }
-  await smokeContinuity(window, checkPermission);
+  await smokeContinuity(window, contents, checkPermission);
   clearTimeout(timeout);
   verified = true;
   app.quit();
@@ -212,8 +237,9 @@ async function until(condition, label) {
   }
 }
 
-async function smokeContinuity(window, checkPermission) {
-  const contents = window.webContents;
+async function smokeContinuity(window, contents, checkPermission) {
+  const rendererPid = contents.getOSProcessId();
+  const companion = findHost('Jarvis Companion');
   const initialBounds = window.getBounds();
   const snapshot = () => contents.executeJavaScript('window.jarvisDesktop.getCockpit()');
   const switchTo = mode => contents.executeJavaScript('window.jarvisDesktop.setPresentation(' + JSON.stringify(mode) + ')');
@@ -221,7 +247,7 @@ async function smokeContinuity(window, checkPermission) {
     'Array.from(document.querySelectorAll("button")).find(b => b.textContent.trim() === ' + JSON.stringify(name) + ').click()', true);
   const open = async () => {
     await contents.executeJavaScript('window.jarvisDesktop.openSettings()');
-    return BrowserWindow.getAllWindows().find(w => w !== window);
+    return BrowserWindow.getAllWindows().find(w => w.getTitle() === 'Jarvis Control Panel');
   };
   assert.equal(await contents.executeJavaScript("window.jarvisDesktop.setPresentation('other').then(() => false, () => true)"), true);
   await contents.executeJavaScript(`
@@ -280,7 +306,7 @@ async function smokeContinuity(window, checkPermission) {
   fixture.receive({ serverContent: { turnComplete: true } });
   await until(() => contents.executeJavaScript('window.fixtureStarts >= 6'), 'playback started');
   await checkState('speaking');
-  await until(() => contents.executeJavaScript('parseFloat(document.querySelector(".orb").style.getPropertyValue("--signal")) > 0'), 'orb reacts to nonzero output PCM');
+  await until(() => contents.executeJavaScript('parseFloat(document.querySelector(".orb").dataset.signal) > 0'), 'orb reacts to nonzero output PCM');
   // Stall only the renderer's control thread. The real Web Audio clock keeps running.
   await contents.executeJavaScript(`
     Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Floating Companion').click();
@@ -289,8 +315,13 @@ async function smokeContinuity(window, checkPermission) {
   `, true);
   await until(async () => (await snapshot()).mode === 'companion', 'native mode switch');
   assert.equal((await snapshot()).mode, 'companion');
-  await click('Reply captions');
-  await until(() => contents.executeJavaScript("!document.querySelector('#companion-caption').hidden && document.querySelector('#companion-caption').textContent === 'Fixture reply continues.'"), 'expanded companion keeps progressive captions');
+  assert.equal(contents.getOSProcessId(), rendererPid);
+  assert.equal(companion.contentView.children[0].webContents, contents);
+  await contents.executeJavaScript(`document.querySelector('[aria-label="Expand Companion"]').click()`);
+  await until(async () => (await snapshot()).expanded, 'Companion expands');
+  await contents.executeJavaScript(`document.querySelector('[aria-label="Always on top"]').click()`);
+  await until(() => companion.isAlwaysOnTop(), 'Companion can be pinned');
+  await until(() => contents.executeJavaScript("!document.querySelector('#companion-details').hidden && document.querySelector('.companion-caption .caption-text').textContent === 'Fixture reply continues.'"), 'expanded companion keeps progressive captions');
   const panel = await open();
   assert.equal(await open(), panel, 'reopening settings should focus the existing window');
   assert.equal(panel.getTitle(), 'Jarvis Control Panel');
@@ -312,6 +343,8 @@ async function smokeContinuity(window, checkPermission) {
   for (let i = 0; i < 5; i++) { await switchTo('command'); await switchTo('companion'); }
   await switchTo('command');
   assert.deepEqual(window.getBounds(), initialBounds);
+  assert.equal(contents.getOSProcessId(), rendererPid);
+  assert.equal(window.contentView.children[0].webContents, contents);
   await until(() => contents.executeJavaScript('window.fixtureEnds === ' + packetCount), 'complete playback across switches');
   assert.deepEqual(await contents.executeJavaScript('[window.fixtureStreams.length, window.fixtureStarts, window.fixtureStops]'), [1, packetCount, 0]);
   const timeline = await contents.executeJavaScript('window.fixtureTimeline');
@@ -344,9 +377,14 @@ async function smokeContinuity(window, checkPermission) {
   await until(async () => (await snapshot()).micReady, 'fresh session ready');
   const reopened = await open();
   const closed = new Promise(resolve => reopened.once('closed', resolve));
-  window.close();
+  await switchTo('companion');
+  await contents.executeJavaScript(`document.querySelector('[aria-label="Close Jarvis"]').click()` ).catch(error => {
+    if (!contents.isDestroyed()) throw error;
+  });
   await closed;
   assert.equal(reopened.isDestroyed(), true);
+  assert.equal(window.isDestroyed(), true);
+  assert.equal(companion.isDestroyed(), true);
   assert.equal(fixture.closes, 2);
   console.log('Shared lifecycle passed: one stream and connection across mode changes, all 120 buffers played, settings isolated, capture and transport released');
 }

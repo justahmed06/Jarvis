@@ -14,7 +14,7 @@ export function voiceState(provider: DesktopSessionStatus['provider'] | undefine
   return sessionId ? 'disconnected' : 'idle';
 }
 
-const quiet = { speaking: false, level: 0, animate: false };
+const quiet = { speaking: false, level: 0 };
 
 export function useVoiceVisual(connected: boolean, sample: (measure: boolean) => { speaking: boolean; level: number }) {
   const [visual, setVisual] = useState(quiet);
@@ -25,8 +25,8 @@ export function useVoiceVisual(connected: boolean, sample: (measure: boolean) =>
     function frame() {
       const next = sample(!motion.matches);
       const level = Math.round(next.level * 24) / 24;
-      setVisual(previous => previous.speaking === next.speaking && previous.level === level && previous.animate === !motion.matches
-        ? previous : { speaking: next.speaking, level, animate: !motion.matches });
+      setVisual(previous => previous.speaking === next.speaking && previous.level === level
+        ? previous : { speaking: next.speaking, level });
     }
     function update() {
       clearInterval(timer);

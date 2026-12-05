@@ -143,6 +143,11 @@ export function useVoiceController() {
     await bridge?.setPresentation(mode);
   }
 
-  return { bridge, setPresentation, snapshot, status, problem: problem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
+  async function setCompanionExpanded(expanded: boolean) {
+    current.current?.audio.prepareForResize();
+    await bridge?.setCompanionExpanded(expanded);
+  }
+
+  return { bridge, setPresentation, setCompanionExpanded, snapshot, status, problem: problem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
     caption, processing, current, starting, micReady, diagnostics, start, stop, toggleMute, interrupt };
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AudioLines, ChevronDown, Maximize2, Mic, MicOff, Minimize2, PanelRight, Radio, Settings2, Square, VolumeX } from 'lucide-react';
+import { AudioLines, ChevronDown, GripHorizontal, Maximize2, Mic, MicOff, Minimize2, PanelRight, Pin, Radio, Settings2, Square, VolumeX, X } from 'lucide-react';
 import { useVoiceController } from './use-voice-controller.js';
 import { voiceState, useVoiceVisual } from './voice-visual.js';
 import { ControlPanel } from './settings.js';
@@ -14,15 +14,15 @@ const stateLabels = {
 
 function PrimaryWindow() {
   const voice = useVoiceController();
-  const { bridge, setPresentation, snapshot, status, problem, setProblem, caption, processing, current, starting,
+  const { bridge, setPresentation, setCompanionExpanded, snapshot, status, problem, setProblem, caption, processing, current, starting,
     micReady, diagnostics, start, stop, toggleMute, interrupt } = voice;
   const [showContext, setShowContext] = useState(true);
-  const [showCaptions, setShowCaptions] = useState(false);
   const compact = snapshot?.mode === 'companion';
+  const expanded = Boolean(snapshot?.expanded);
   const modeControl = useRef<HTMLButtonElement>(null);
   const previousMode = useRef(snapshot?.mode);
   useEffect(() => {
-    if (previousMode.current && previousMode.current !== snapshot?.mode) modeControl.current?.focus();
+    if (previousMode.current === 'companion' && snapshot?.mode === 'command') modeControl.current?.focus();
     previousMode.current = snapshot?.mode;
   }, [snapshot?.mode]);
   const connected = status?.provider === 'live';
@@ -58,26 +58,34 @@ function PrimaryWindow() {
 
   const overflow = !!diagnostics?.overflowTurns && <p className="notice" role="status">Playback reached its queue limit and shortened a reply.</p>;
 
-  if (compact) return <main className="companion">
-    <header className="companion-header">
-      <h1><AudioLines size={15} aria-hidden="true"/>Jarvis Companion</h1>
-      <button className="icon-control" ref={modeControl} onClick={switchMode} aria-label="Command Center" title="Command Center"><Maximize2 size={16}/></button>
-    </header>
-    <div className="companion-body">
-      <Orb state={state} level={visual.level} animate={visual.animate}/>
-      <div className="companion-info">
+  if (compact) return <main className="companion" data-expanded={expanded}>
+    <header className="companion-header" aria-label="Drag Companion">
+      <Orb state={state} level={visual.level} compact/>
+      <div className="companion-identity">
+        <h1>Jarvis Companion</h1>
         {statusLabel}
-        <p className="muted-text">Gemini Live <span aria-hidden="true">/</span> {status?.voice || 'No voice'}</p>
-        {controls}
       </div>
+      <GripHorizontal className="drag-grip" size={13} aria-hidden="true"/>
+      <div className="companion-actions">
+        <button className="icon-control" title={expanded ? 'Collapse Companion' : 'Expand Companion'}
+          aria-label={expanded ? 'Collapse Companion' : 'Expand Companion'} aria-expanded={expanded} aria-controls="companion-details"
+          onClick={() => void setCompanionExpanded(!expanded).catch(windowError)}><ChevronDown size={15}/></button>
+        <button className="icon-control" onClick={switchMode} aria-label="Command Center" title="Command Center"><Maximize2 size={14}/></button>
+        <button className="icon-control" onClick={() => void bridge?.closeCompanion().catch(windowError)}
+          aria-label="Close Jarvis" title="Close Jarvis"><X size={15}/></button>
+      </div>
+    </header>
+    <div id="companion-details" className="companion-details" hidden={!expanded}>
+      <div className="companion-controls">
+        {controls}
+        <button className="icon-control" aria-label="Always on top" title="Always on top" aria-pressed={snapshot?.pinned ?? false}
+          onClick={() => void bridge?.setCompanionPinned(!snapshot?.pinned).catch(windowError)}><Pin size={15}/></button>
+      </div>
+      {error}
+      {overflow}
+      {!active && <p className="muted-text">Start shares microphone audio with Google.</p>}
+      <section className="companion-caption" aria-label="Reply captions"><h2>Reply captions</h2>{captionText}</section>
     </div>
-    {error}
-    {overflow}
-    {!active && <p className="companion-consent muted-text">Start shares microphone audio with Google.</p>}
-    <button className="caption-toggle" aria-expanded={showCaptions} aria-controls="companion-caption" onClick={() => setShowCaptions(!showCaptions)}>
-      Reply captions <ChevronDown size={14} aria-hidden="true"/>
-    </button>
-    <div id="companion-caption" className="companion-caption" hidden={!showCaptions}>{captionText}</div>
   </main>;
 
   return <main className="cockpit">
@@ -94,7 +102,7 @@ function PrimaryWindow() {
     <div className="cockpit-content" data-context={showContext}>
       <section className="stage" aria-label="Live voice">
         {error}
-        <Orb state={state} level={visual.level} animate={visual.animate}/>
+        <Orb state={state} level={visual.level} />
         <div className="stage-controls">
           {statusLabel}
           {controls}
