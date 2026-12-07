@@ -23,6 +23,7 @@ export interface CockpitSnapshot {
   mode: Presentation;
   expanded: boolean;
   pinned: boolean;
+  visible: boolean;
   voice: DesktopSessionStatus;
   micReady: boolean;
 }

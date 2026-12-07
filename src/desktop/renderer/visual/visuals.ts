@@ -1,60 +1,67 @@
 import fragment from './glass.frag?raw';
+import type { Appearance, VisualFrame } from './types.js';
 
-export function glassRenderer(canvas) {
+export function glassRenderer(canvas: HTMLCanvasElement) {
   const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
   if (!gl) throw new Error('WebGL unavailable');
   const program = gl.createProgram();
-  const shaders = [];
-  let buffer;
+  if (!program) throw new Error('Could not allocate the glass program');
+  const shaders: WebGLShader[] = [];
+  let buffer: WebGLBuffer | null = null;
   function dispose() {
-    gl.deleteBuffer(buffer || null);
-    gl.deleteProgram(program);
-    for (const shader of shaders) gl.deleteShader(shader);
+    gl!.deleteBuffer(buffer);
+    gl!.deleteProgram(program);
+    for (const shader of shaders) gl!.deleteShader(shader);
   }
+  const release = gl.getExtension('WEBGL_lose_context');
   try {
     const vertex = 'attribute vec2 pos; varying vec2 coord; void main(){coord=pos;gl_Position=vec4(pos,0.,1.);}';
-    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
       const shader = gl.createShader(type);
+      if (!shader) throw new Error('Could not allocate a glass shader');
       shaders.push(shader);
       gl.shaderSource(shader, source);
       gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? 'Shader compilation failed');
       gl.attachShader(program, shader);
     }
     gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? 'Shader link failed');
     gl.useProgram(program);
     buffer = gl.createBuffer();
+    if (!buffer) throw new Error('Could not allocate the glass vertex buffer');
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     const attribute = gl.getAttribLocation(program, 'pos');
     gl.enableVertexAttribArray(attribute);
     gl.vertexAttribPointer(attribute, 2, gl.FLOAT, false, 0, 0);
-    const locations = Object.fromEntries(['phase', 'energy', 'inward', 'scan', 'light', 'detail'].map(key => [key, gl.getUniformLocation(program, key)]));
+    const uniforms = (['phase', 'energy', 'inward', 'scan', 'light', 'detail'] as const)
+      .map(key => [key, gl.getUniformLocation(program, key)] as const);
     return {
-      dispose, draw(frame) {
+      dispose() { dispose(); release?.loseContext(); },
+      draw(frame: VisualFrame) {
         gl.viewport(0, 0, canvas.width, canvas.height);
-        for (const key of Object.keys(locations)) gl.uniform1f(locations[key], frame[key]);
+        for (const [key, location] of uniforms) gl.uniform1f(location, frame[key]);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
     };
-  } catch (error) { dispose(); throw error; }
+  } catch (error) { dispose(); release?.loseContext(); throw error; }
 }
 
 const tau = 2 * Math.PI;
-function arc(ctx, r, a, b, color, width) {
+function arc(ctx: CanvasRenderingContext2D, r: number, a: number, b: number, color: string, width: number) {
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
   ctx.beginPath();
   ctx.arc(0, 0, r, a, b);
   ctx.stroke();
 }
-export function paint2d(ctx, variant, f) {
+export function paint2d(ctx: CanvasRenderingContext2D, variant: Appearance, f: VisualFrame) {
   const { canvas } = ctx;
   ctx.setTransform(canvas.width / 360, 0, 0, canvas.height / 360, canvas.width / 2, canvas.height / 2);
   ctx.clearRect(-180, -180, 360, 360);
   ctx.globalAlpha = f.light;
-  if (variant === 'glass') {
+  if (variant === 'phantom') {
     const radius = 120 + 2 * Math.sin(f.phase * .5);
     const gradient = ctx.createRadialGradient(40, -32, 4, 0, 0, radius);
     gradient.addColorStop(0, '#091c36');

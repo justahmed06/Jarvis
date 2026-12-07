@@ -15,6 +15,7 @@ export function useVoiceController() {
   const [diagnostics, setDiagnostics] = useState<ReturnType<VoiceAudio['diagnostics']>>();
   const [caption, setCaption] = useState('');
   const [processing, setProcessing] = useState(false);
+  const [visualRevision, setVisualRevision] = useState(0);
   const current = useRef<Run | undefined>(undefined);
 
   function release() {
@@ -24,6 +25,7 @@ export function useVoiceController() {
     run?.audio.close();
     setCaption('');
     setProcessing(false);
+    setVisualRevision(previous => previous + 1);
     setMicReady(false);
     setStarting(false);
   }
@@ -66,6 +68,7 @@ export function useVoiceController() {
       } else if (run && run.id === event.id) {
         if (event.type === 'clear') {
           run.audio.clear();
+          setVisualRevision(previous => previous + 1);
           run.nextCaption = true;
           setCaption('');
           if (event.reason === 'manual') run.interruptPending = false;
@@ -131,6 +134,7 @@ export function useVoiceController() {
     if (!run || !status || run.interruptPending) return;
     run.interruptPending = true;
     run.audio.clear(true);
+    setVisualRevision(previous => previous + 1);
     run.nextCaption = true;
     setCaption('');
     setProcessing(false);
@@ -149,5 +153,5 @@ export function useVoiceController() {
   }
 
   return { bridge, setPresentation, setCompanionExpanded, snapshot, status, problem: problem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
-    caption, processing, current, starting, micReady, diagnostics, start, stop, toggleMute, interrupt };
+    caption, processing, visualRevision, current, starting, micReady, diagnostics, start, stop, toggleMute, interrupt };
 }

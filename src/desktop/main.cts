@@ -48,8 +48,9 @@ async function start(): Promise<void> {
   let presentation: WindowPresentation;
   let revision = 0;
   let micReady = false;
+  let visible = false;
   function snapshot(): CockpitSnapshot {
-    return { revision, mode: presentation.mode, expanded: presentation.expanded, pinned: presentation.pinned, voice: voice.snapshot(), micReady };
+    return { revision, mode: presentation.mode, expanded: presentation.expanded, pinned: presentation.pinned, visible, voice: voice.snapshot(), micReady };
   }
   function publish() {
     revision++;
@@ -114,7 +115,11 @@ async function start(): Promise<void> {
   });
   handle('cockpit:presentation', (args): args is [Presentation] =>
     args.length === 1 && (args[0] === 'companion' || args[0] === 'command'), (mode) => {
-    if (presentation.mode !== mode) { presentation.switchTo(mode); publish(); }
+    if (presentation.mode !== mode) {
+      presentation.switchTo(mode);
+      visible = presentation.window.isVisible() && !presentation.window.isMinimized();
+      publish();
+    }
   });
   const oneBoolean = (args: unknown[]): args is [boolean] => args.length === 1 && typeof args[0] === 'boolean';
   handle('cockpit:expand', oneBoolean, expanded => {
@@ -189,6 +194,18 @@ async function start(): Promise<void> {
   primary = contents;
   secureNavigation(contents);
   presentation = new WindowPresentation(command, companion, view, screen);
+  for (const window of [command, companion]) {
+    const setVisibility = (next: boolean) => {
+      if (presentation.window === window && visible !== next) {
+        visible = next;
+        publish();
+      }
+    };
+    window.on('hide', () => setVisibility(false));
+    window.on('minimize', () => setVisibility(false));
+    window.on('show', () => setVisibility(true));
+    window.on('restore', () => setVisibility(true));
+  }
   screen.on('display-removed', presentation.recoverPosition);
   screen.on('display-metrics-changed', presentation.recoverPosition);
   contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {

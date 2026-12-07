@@ -6,7 +6,7 @@ export function attach(variant) {
   host.style.cssText = 'position:fixed;top:0;left:0;width:256px;height:256px;pointer-events:none;z-index:5';
   document.body.append(host);
   const engine = mountVisual(host, variant, () => {
-    const orb = document.querySelector('canvas.orb');
+    const orb = document.querySelector('.orb');
     return {
       state: orb?.dataset.state, compact: !!document.querySelector('.companion-header'),
       quality: 'auto', rings: true, wave: true, level: () => Number(orb?.dataset.signal || 0)

@@ -4,7 +4,8 @@ import { AudioLines, ChevronDown, GripHorizontal, Maximize2, Mic, MicOff, Minimi
 import { useVoiceController } from './use-voice-controller.js';
 import { voiceState, useVoiceVisual } from './voice-visual.js';
 import { ControlPanel } from './settings.js';
-import { Orb } from './orb.js';
+import { AppearanceSelect, useAppearance } from './visual/use-appearance.js';
+import type { Appearance } from './visual/types.js';
 import './shell.css';
 
 const stateLabels = {
@@ -17,6 +18,7 @@ function PrimaryWindow() {
   const { bridge, setPresentation, setCompanionExpanded, snapshot, status, problem, setProblem, caption, processing, current, starting,
     micReady, diagnostics, start, stop, toggleMute, interrupt } = voice;
   const [showContext, setShowContext] = useState(true);
+  const [appearance, setAppearance] = useState<Appearance>('aura');
   const compact = snapshot?.mode === 'companion';
   const expanded = Boolean(snapshot?.expanded);
   const modeControl = useRef<HTMLButtonElement>(null);
@@ -31,8 +33,15 @@ function PrimaryWindow() {
   const micState = micReady ? muted ? 'Muted' : 'On' : connected ? 'Opening' : 'Off';
   const sample = useCallback((measure: boolean) => current.current?.audio.visualFrame(measure)
     ?? { speaking: false, level: 0 }, [current]);
-  const visual = useVoiceVisual(connected, sample);
+  const visible = snapshot?.visible ?? true;
+  const visual = useVoiceVisual(connected && visible, sample);
   const state = voiceState(status?.provider, status?.id ?? 0, starting, micReady, muted, processing, visual.speaking);
+  const orb = useAppearance({ appearance, state, compact, visible, reset: voice.visualRevision, level: visual.level });
+  const appearanceControl = <AppearanceSelect value={appearance} onChange={next => {
+    if (next === appearance) return;
+    current.current?.audio.prepareForResize();
+    setAppearance(next);
+  }}/>;
   const switchMode = () => void setPresentation(compact ? 'command' : 'companion').catch(windowError);
   const windowError = () => setProblem('Could not update the desktop window.');
 
@@ -60,7 +69,7 @@ function PrimaryWindow() {
 
   if (compact) return <main className="companion" data-expanded={expanded}>
     <header className="companion-header" aria-label="Drag Companion">
-      <Orb state={state} level={visual.level} compact/>
+      {orb}
       <div className="companion-identity">
         <h1>Jarvis Companion</h1>
         {statusLabel}
@@ -81,6 +90,7 @@ function PrimaryWindow() {
         <button className="icon-control" aria-label="Always on top" title="Always on top" aria-pressed={snapshot?.pinned ?? false}
           onClick={() => void bridge?.setCompanionPinned(!snapshot?.pinned).catch(windowError)}><Pin size={15}/></button>
       </div>
+      {appearanceControl}
       {error}
       {overflow}
       {!active && <p className="muted-text">Start shares microphone audio with Google.</p>}
@@ -94,6 +104,7 @@ function PrimaryWindow() {
         <div><span className="product">JARVIS</span><h1>Command Center</h1></div>
       </div>
       <nav aria-label="Cockpit controls">
+        {appearanceControl}
         <button className="action" ref={modeControl} onClick={switchMode}><Minimize2 size={15} aria-hidden="true"/>Floating Companion</button>
         <button className="icon-control" aria-label="Live Context" title="Live Context" aria-expanded={showContext} aria-controls="live-context" onClick={() => setShowContext(!showContext)}><PanelRight size={18}/></button>
         <button className="icon-control" aria-label="Settings" title="Settings" onClick={() => void bridge?.openSettings().catch(windowError)}><Settings2 size={18}/></button>
@@ -102,7 +113,7 @@ function PrimaryWindow() {
     <div className="cockpit-content" data-context={showContext}>
       <section className="stage" aria-label="Live voice">
         {error}
-        <Orb state={state} level={visual.level} />
+        {orb}
         <div className="stage-controls">
           {statusLabel}
           {controls}

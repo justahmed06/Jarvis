@@ -1,6 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { Orb } from '../../src/desktop/renderer/orb';
+import { Orb } from './baseline';
 import { Fixture } from './fixture';
 import { mountVisual } from './engine';
 import './style.css';

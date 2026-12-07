@@ -7,6 +7,7 @@ const { app, BaseWindow, BrowserWindow, ipcMain, webContents } = require('electr
 // Test-host injection only. Exercise the production session, IPC and Web Audio code
 // with Chromium's synthetic microphone and a socket-free provider transport.
 app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 const live = require('../dist/desktop-main/live-session.cjs');
 const fixture = { connects: 0, closes: 0, micPackets: 0 };
 live.LiveVoiceSession = class extends live.LiveVoiceSession {
@@ -23,7 +24,16 @@ live.LiveVoiceSession = class extends live.LiveVoiceSession {
   }
 };
 
-const cockpitFixturePaths = new Set(['/index.html', '/settings.html']);
+const appearanceBenchmark = process.env.JARVIS_APPEARANCE_BENCHMARK;
+const cockpitFixturePaths = new Set(appearanceBenchmark ? [] : ['/index.html', '/settings.html']);
+let observeInitialError = !appearanceBenchmark;
+app.on('web-contents-created', (_event, contents) => {
+  const send = contents.send.bind(contents);
+  contents.send = (channel, ...args) => {
+    if (observeInitialError && channel === 'cockpit:changed' && contents.getURL() === 'jarvis://desktop/index.html') return;
+    return send(channel, ...args);
+  };
+});
 const registerIpc = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => registerIpc(channel, (event, ...args) => {
   if (channel === 'cockpit:get' && cockpitFixturePaths.delete(new URL(event.senderFrame.url).pathname)) {
@@ -59,7 +69,7 @@ app.on('session-created', (desktopSession) => {
 const timeout = setTimeout(() => {
   console.error('Desktop smoke timed out');
   app.exit(1);
-}, process.env.JARVIS_SPIKE_SMOKE ? 45_000 : 20_000);
+}, appearanceBenchmark ? 360_000 : 45_000);
 
 // Let the test observe asynchronous native close events before Electron exits.
 let verified = false;
@@ -75,6 +85,7 @@ async function smoke() {
   assert.equal(contents.getLastWebPreferences().contextIsolation, true);
   assert.equal(contents.getLastWebPreferences().nodeIntegration, false);
   assert.deepEqual(await contents.executeJavaScript('[typeof require, typeof process]'), ['undefined', 'undefined']);
+  assert.equal(await contents.executeJavaScript("document.querySelector('.appearance-control select').value"), 'aura');
   assert.deepEqual(await contents.executeJavaScript('Object.keys(window.jarvisDesktop)'), [
     'getCockpit', 'onCockpit', 'setPresentation', 'setCompanionExpanded', 'setCompanionPinned', 'closeCompanion', 'openSettings', 'captureReady',
     'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
@@ -82,29 +93,35 @@ async function smoke() {
   await until(() => contents.executeJavaScript(
     "document.querySelector('[role=alert]')?.textContent === 'Desktop status unavailable.'",
   ), 'primary displays initial fetch failure');
+  observeInitialError = false;
   await contents.executeJavaScript(`
     const nativeMatchMedia = window.matchMedia.bind(window);
     const initialMotion = new EventTarget();
     initialMotion.matches = false;
+    window.fixtureMotion = initialMotion;
     window.matchMedia = query => query === '(prefers-reduced-motion: reduce)' ? initialMotion : nativeMatchMedia(query);
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     document.dispatchEvent(new Event('visibilitychange'));
     undefined
   `);
+  await selectAppearance(contents, 'stark');
+  await until(() => contents.executeJavaScript("document.querySelector('.orb').dataset.appearance === 'stark'"), 'Stark selection applied');
+  await selectAppearance(contents, 'aura');
+  await until(() => contents.executeJavaScript("document.querySelector('.orb').dataset.appearance === 'aura'"), 'Aura selection applied');
   await contents.executeJavaScript("window.jarvisDesktop.setPresentation('companion')");
   await until(() => contents.executeJavaScript(
     "!document.querySelector('[role=alert]') && document.querySelector('h1')?.textContent === 'Jarvis Companion'",
   ), 'primary clears error after accepted snapshot');
-  const idleFrame = await contents.executeJavaScript("document.querySelector('canvas.orb').toDataURL()");
-  await until(async () => (await contents.executeJavaScript("document.querySelector('canvas.orb').toDataURL()")) !== idleFrame, 'visible idle orb breathes');
+  const idleFrame = await contents.executeJavaScript("document.querySelector('.orb canvas').toDataURL()");
+  await until(async () => (await contents.executeJavaScript("document.querySelector('.orb canvas').toDataURL()")) !== idleFrame, 'visible idle orb breathes');
   await contents.executeJavaScript(`
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new Event('visibilitychange'));
     undefined
   `);
-  const hiddenFrame = await contents.executeJavaScript("document.querySelector('canvas.orb').toDataURL()");
+  const hiddenFrame = await contents.executeJavaScript("document.querySelector('.orb canvas').toDataURL()");
   await new Promise(resolve => setTimeout(resolve, 180));
-  assert.equal(await contents.executeJavaScript("document.querySelector('canvas.orb').toDataURL()"), hiddenFrame, 'hidden orb stops painting');
+  assert.equal(await contents.executeJavaScript("document.querySelector('.orb canvas').toDataURL()"), hiddenFrame, 'hidden orb stops painting');
   await contents.executeJavaScript("delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); undefined");
   const companion = findHost('Jarvis Companion');
   assert.ok(companion.isVisible() && !window.isVisible(), 'only the Companion shell is visible');
@@ -112,6 +129,8 @@ async function smoke() {
   assert.equal(companion.contentView.children[0].webContents, contents, 'Companion owns the same WebContents');
   assert.equal(companion.isAlwaysOnTop(), false);
   assert.ok(window.isMinimizable() && window.isMaximizable() && window.isClosable(), 'Command Center retains native controls');
+  assert.equal(await contents.executeJavaScript(`getComputedStyle(document.querySelector('.companion-header'))
+    .getPropertyValue('app-region').trim() === 'drag'`), true);
   companion.focus();
   const restore = await contents.executeJavaScript(`
     (() => {
@@ -123,6 +142,15 @@ async function smoke() {
   contents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...restore });
   contents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...restore });
   await until(() => contents.executeJavaScript("document.querySelector('h1')?.textContent === 'Command Center'"), 'Companion control restores Command Center');
+  window.minimize();
+  await until(async () => (await contents.executeJavaScript('jarvisDesktop.getCockpit()')).visible === false
+    && contents.executeJavaScript("document.querySelector('.orb canvas').dataset.animate === 'false'"), 'native minimize suspends the visual');
+  const minimized = await contents.executeJavaScript("document.querySelector('.orb canvas').toDataURL()");
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(await contents.executeJavaScript("document.querySelector('.orb canvas').toDataURL()"), minimized);
+  window.restore();
+  await until(async () => (await contents.executeJavaScript('jarvisDesktop.getCockpit()')).visible
+    && contents.executeJavaScript("document.querySelector('.orb canvas').dataset.animate === 'true'"), 'restoring resumes animation');
   const initialStatus = await contents.executeJavaScript('window.jarvisDesktop.getSessionStatus()');
   assert.deepEqual(Object.keys(initialStatus).sort(), ['id', 'interruptions', 'model', 'muted', 'provider', 'turns', 'voice']);
   assert.equal(initialStatus.provider, 'disconnected');
@@ -229,16 +257,23 @@ async function smoke() {
   console.log('Desktop smoke passed: isolated renderer, voice IPC validation, idle microphone denied, display capture denied, navigation and popups blocked');
 }
 
-async function until(condition, label) {
-  const deadline = Date.now() + 5000;
+async function until(condition, label, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
   while (!await condition()) {
     assert.ok(Date.now() < deadline, label);
     await new Promise(resolve => setTimeout(resolve, 20));
   }
 }
 
+const selectAppearance = (contents, appearance) => contents.executeJavaScript(`(() => {
+  const select = document.querySelector('.appearance-control select');
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, ${JSON.stringify(appearance)});
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+})()`);
+
 async function smokeContinuity(window, contents, checkPermission) {
   const study = process.env.JARVIS_SPIKE_SMOKE;
+  const integrated = !study || study === 'integrated';
   const rendererPid = contents.getOSProcessId();
   const companion = findHost('Jarvis Companion');
   const initialBounds = window.getBounds();
@@ -257,12 +292,6 @@ async function smokeContinuity(window, contents, checkPermission) {
     window.fixtureEnds = 0;
     window.fixtureStops = 0;
     window.fixtureTimeline = [];
-    // Make state and signal assertions independent of the host motion setting.
-    const originalMatchMedia = window.matchMedia.bind(window);
-    const motion = new EventTarget();
-    motion.matches = false;
-    window.fixtureMotion = motion;
-    window.matchMedia = query => query === '(prefers-reduced-motion: reduce)' ? motion : originalMatchMedia(query);
     const devices = navigator.mediaDevices;
     const originalCapture = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async constraints => {
@@ -321,7 +350,7 @@ async function smokeContinuity(window, contents, checkPermission) {
   `);
   const phase = name => study && contents.executeJavaScript(
     'captureTrace.phases.push({name:' + JSON.stringify(name) + ', at:performance.now(), dropped:captureTrace.dropped, delivered:captureTrace.delivered})');
-  if (study && study !== 'baseline') {
+  if (study && !integrated && study !== 'baseline') {
     assert.ok(['glass','hud'].includes(study));
     const bundle = require('node:fs').readFileSync(path.join(__dirname, '../dist/visual-smoke/engine.js'), 'utf8');
     await contents.executeJavaScript(bundle + '\nwindow.fixtureStudy=VisualStudy.attach(' + JSON.stringify(study) + ');undefined');
@@ -416,22 +445,51 @@ async function smokeContinuity(window, contents, checkPermission) {
     // The worklet allows one unacknowledged 40 ms input frame. The forced
     // 225 ms main-thread stall can drop mic frames even on the original UI.
     assert.equal(counters['Dropped playback / mic'].split(' / ')[0], '0');
-    // Pace a separate sustained playback case so each transition occurs during
-    // audio and the renderer has time to acknowledge each worklet message.
+  }
+  if (integrated || study) {
+    // Pace a sustained second reply to exercise the real controls during speech.
     const startIndex = await contents.executeJavaScript('window.fixtureStarts');
     const sustained = Array.from({length: 400}, () => parts[0]);
-    fixture.receive({serverContent:{modelTurn:{parts:sustained},turnComplete:true}});
+    fixture.receive({serverContent:{outputTranscription:{text:'One persistent session.'},
+      modelTurn:{parts:sustained},turnComplete:true}});
     await until(() => contents.executeJavaScript('window.fixtureStarts > ' + startIndex), 'sustained playback started');
+    await checkState('speaking');
     await phase('round-trips-start');
-    for (let i = 0; i < 20; i++) {
+    const select = appearance => selectAppearance(contents, appearance);
+    const checkAppearance = (appearance, mode) => until(() => contents.executeJavaScript(`
+      document.querySelectorAll('.orb canvas').length === 1 &&
+      document.querySelector('.orb').dataset.appearance === ${JSON.stringify(appearance)} &&
+      document.querySelector('.appearance-control select').value === ${JSON.stringify(appearance)} &&
+      document.querySelector('main').className === ${JSON.stringify(mode === 'command' ? 'cockpit' : 'companion')}
+    `), appearance + ' in ' + mode);
+    const styles = ['stark', 'aura', 'phantom'];
+    assert.equal(await contents.executeJavaScript("document.querySelector('.orb').dataset.appearance"), 'aura');
+    for (let i = 0; i < (study ? 20 : 6); i++) {
+      const appearance = styles[i % styles.length];
+      if (integrated) {
+        await phase('select-command-' + appearance);
+        await select(appearance);
+        await checkAppearance(appearance, 'command');
+        await contents.executeJavaScript("window.surfaceBeforeMove = document.querySelector('.orb canvas'); undefined");
+      }
       await switchTo('companion');
+      if (integrated) {
+        await checkAppearance(appearance, 'companion');
+        await checkState('speaking');
+        assert.equal(await contents.executeJavaScript("window.surfaceBeforeMove === document.querySelector('.orb canvas')"), true);
+        assert.equal(await contents.executeJavaScript("document.querySelector('.companion-caption').textContent.includes('One persistent session.')"), true);
+        const next = styles[(i + 1) % styles.length];
+        await phase('select-companion-' + next);
+        await select(next);
+        await checkAppearance(next, 'companion');
+      }
       await new Promise(resolve => setTimeout(resolve, 70));
       await switchTo('command');
       await new Promise(resolve => setTimeout(resolve, 70));
     }
     assert.ok(await contents.executeJavaScript('window.fixtureEnds < ' + (startIndex + sustained.length)), 'twentieth round trip finishes while playback is ongoing');
     await phase('round-trips-end');
-    await until(() => contents.executeJavaScript('window.fixtureEnds === ' + (startIndex + sustained.length)), 'sustained playback finished');
+    await until(() => contents.executeJavaScript('window.fixtureEnds === ' + (startIndex + sustained.length)), 'sustained playback finished', 12_000);
     const sustainedTimeline = (await contents.executeJavaScript('window.fixtureTimeline')).slice(startIndex);
     assert.equal(sustainedTimeline.length, sustained.length);
     assert.ok(sustainedTimeline.slice(1).every((item,i) => Math.abs(item.when - sustainedTimeline[i].when - sustainedTimeline[i].duration) < 1e-6));
@@ -439,24 +497,51 @@ async function smokeContinuity(window, contents, checkPermission) {
     assert.equal(finalCounters['Underruns / longest'], '0 / 0 ms');
     assert.equal(finalCounters['Overflowed turns'], '0');
     assert.equal(finalCounters['Dropped playback / mic'].split(' / ')[0], '0');
-    const renderer = study === 'baseline' ? null : await contents.executeJavaScript('window.fixtureStudy.stats()');
+    const renderer = !study || integrated || study === 'baseline' ? null : await contents.executeJavaScript('window.fixtureStudy.stats()');
     if (renderer) {
       assert.ok(renderer.frames > 3);
       assert.equal(renderer.backend, study === 'glass' ? 'WebGL' : 'Canvas 2D');
     }
-    console.log('AUDIO_COMPARISON', JSON.stringify({
+    if (study) console.log('AUDIO_COMPARISON', JSON.stringify({
       study, renderer, counters: finalCounters, trace: await contents.executeJavaScript('captureTrace'),
     }));
+    if (integrated) console.log('3 appearances in both native windows, 520 buffers played with zero scheduled gaps or playback drops');
+    if (integrated) {
+      await select('phantom');
+      await checkAppearance('phantom', 'command');
+      await new Promise(resolve => setTimeout(resolve, 350));
+      await contents.executeJavaScript(`(() => {
+        const canvas = document.querySelector('.orb canvas');
+        const extension = canvas.dataset.backend === 'webgl' && canvas.getContext('webgl')?.getExtension('WEBGL_lose_context');
+        if (extension) extension.loseContext();
+        else canvas.dispatchEvent(new Event('webglcontextlost', {cancelable: true}));
+        window.replacedPhantom = canvas;
+      })()`);
+      await until(() => contents.executeJavaScript("document.querySelector('.orb canvas').dataset.backend === 'canvas'"), 'Phantom context loss falls back to Canvas');
+      assert.equal(await contents.executeJavaScript('!window.replacedPhantom.isConnected'), true);
+      await select('aura');
+      await checkAppearance('aura', 'command');
+      await contents.executeJavaScript(`
+        const originalContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function(type, ...options) {
+          return type === 'webgl' ? null : originalContext.call(this, type, ...options);
+        }; undefined;`);
+      await select('phantom');
+      await checkAppearance('phantom', 'command');
+      await new Promise(resolve => setTimeout(resolve, 350));
+      await until(() => contents.executeJavaScript("document.querySelector('.orb canvas').dataset.backend === 'canvas'"), 'Phantom initialization falls back to Canvas');
+      await contents.executeJavaScript('HTMLCanvasElement.prototype.getContext = originalContext; undefined;');
+    }
   }
   const after = await snapshot();
   assert.equal(after.voice.id, before.voice.id);
-  assert.equal(after.voice.turns, study ? 2 : 1);
+  assert.equal(after.voice.turns, 2);
   assert.equal(after.voice.provider, 'live');
   assert.ok(after.revision > before.revision);
   assert.equal(fixture.connects, 1);
   assert.equal(fixture.closes, 0);
   await contents.executeJavaScript("window.fixtureMotion.matches = true; window.fixtureMotion.dispatchEvent(new Event('change'))");
-  await until(() => contents.executeJavaScript("document.querySelector('.orb').dataset.animate === 'false'"), 'reduced motion disables orb animation');
+  await until(() => contents.executeJavaScript("document.querySelector('.orb canvas').dataset.animate === 'false'"), 'reduced motion disables orb animation');
   await click('Interrupt');
   await until(() => contents.executeJavaScript("document.querySelector('.reply-card').textContent.includes('No captions received yet.')"), 'interrupt clears captions');
   await click('Mute');
@@ -485,7 +570,19 @@ async function smokeContinuity(window, contents, checkPermission) {
   console.log('Shared lifecycle passed: one stream and connection across mode changes, all 120 buffers played, settings isolated, capture and transport released');
 }
 
-void smoke().catch((error) => {
+async function run() {
+  if (!appearanceBenchmark) return smoke();
+  await until(() => findHost('Jarvis Command Center')?.isVisible(), 'Command Center appeared');
+  const contents = webContents.getAllWebContents().find(wc => wc.getURL() === origin);
+  await require('./desktop-appearance-benchmark.cjs').measure({
+    contents, fixture, selectAppearance, until, findHost,
+  });
+  clearTimeout(timeout);
+  verified = true;
+  app.quit();
+}
+
+void run().catch((error) => {
   clearTimeout(timeout);
   console.error(error);
   app.exit(1);

@@ -19,6 +19,7 @@ function gpuSampler(pid) {
   });
   return { values: (start, end) => samples.filter(x => x.at >= start && x.at <= end).map(x => x.value), stop: () => child.kill() };
 }
+exports.gpuSampler = gpuSampler;
 const mean = a => a.length ? +(a.reduce((s, x) => s + x, 0) / a.length).toFixed(2) : null;
 const quantile = (a, q) => a.length ? +a[Math.ceil(a.length * q) - 1].toFixed(2) : null;
 async function measure({ variant, wc, shell }, js) {

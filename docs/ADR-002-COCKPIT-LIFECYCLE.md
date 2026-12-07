@@ -14,6 +14,16 @@ The mode control now schedules already buffered samples up to 350 ms ahead befor
 
 Audio diagnostics now count underruns where PCM was already in the renderer queue and underruns where the next packet had yet to arrive at the renderer at the deadline. The latter can include delayed provider delivery or delayed IPC dispatch. Neither counter is a direct measurement of a network fault. If the queue lacks enough received audio or the renderer stalls longer than the scheduled headroom, a gap remains possible.
 
+## Appearance and presentation
+
+The primary React view owns the appearance selection for the lifetime of that renderer. Aura is the default on launch. Stark, Aura and Phantom all read the same voice state and the same measured microphone or scheduled playback level. Appearance selection requires no IPC and stores no preferences.
+
+The selected appearance has one canvas and one frame scheduler. A presentation change reattaches the existing canvas to the destination layout inside the same renderer. An appearance change cancels pending draw callbacks and disposes the old drawing resources, including any WebGL context. Phantom shows Canvas while the selection and presentation settle, then switches to the approved membrane shader. Canvas remains available after a context failure. Stark keeps the segmented rings and shows recent measured amplitude around its speech trace. Aura retains the original Canvas contours and gradients.
+
+The shared scheduler targets 30 fps active and 10 fps idle. Native visibility and Chromium visibility suspend drawing. Reduced motion holds a static pose while accessible voice and caption state continues to update. If display callbacks are delayed after a native move, a deadline timer can submit the next eligible frame. Backing resolution changes wait for size to settle, and sustained missed deadlines reduce resolution before reducing Phantom membrane detail.
+
+Before an appearance change the controller primes already buffered playback using the same limit as a native resize. This preserves the scheduler's normal horizon, interruption behavior and single capture stream. It does not grant additional microphone, display or desktop permissions.
+
 ## Windows acceptance gate
 
 **Passed on the EliteBook at `bbb1209`.** The Product Owner confirmed that Jarvis kept speaking uninterrupted across mode switches and correctly recalled the code word in the same conversation. The acceptance report did not include diagnostic counters.
