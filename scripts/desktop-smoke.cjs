@@ -59,7 +59,7 @@ app.on('session-created', (desktopSession) => {
 const timeout = setTimeout(() => {
   console.error('Desktop smoke timed out');
   app.exit(1);
-}, 20_000);
+}, process.env.JARVIS_SPIKE_SMOKE ? 45_000 : 20_000);
 
 // Let the test observe asynchronous native close events before Electron exits.
 let verified = false;
@@ -238,6 +238,7 @@ async function until(condition, label) {
 }
 
 async function smokeContinuity(window, contents, checkPermission) {
+  const study = process.env.JARVIS_SPIKE_SMOKE;
   const rendererPid = contents.getOSProcessId();
   const companion = findHost('Jarvis Companion');
   const initialBounds = window.getBounds();
@@ -284,6 +285,49 @@ async function smokeContinuity(window, contents, checkPermission) {
       return source;
     }; undefined
   `);
+  if (study) await contents.executeJavaScript(`
+    // Exercise audio under active draw load even if the host occludes the
+    // command window. The isolated native check covers real visibility.
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.captureTrace = { phases: [], losses: [], delivered: 0, dropped: 0, maxAckMs: 0 };
+    const trace = window.captureTrace;
+    const captureNode = AudioWorkletNode;
+    window.AudioWorkletNode = class extends captureNode {
+      constructor(context, name, options) {
+        super(context, name, options);
+        if (name !== 'voice-capture') return;
+        let receivedAt;
+        this.port.addEventListener('message', ({data}) => {
+          receivedAt = performance.now();
+          trace.delivered++;
+          if (data.dropped > trace.dropped) {
+            trace.losses.push({at: receivedAt, count: data.dropped - trace.dropped,
+              sinceAckMs: trace.lastAckAt === undefined ? null : receivedAt - trace.lastAckAt});
+            trace.dropped = data.dropped;
+          }
+        });
+        const post = this.port.postMessage.bind(this.port);
+        this.port.postMessage = message => {
+          if (message === 'ready') {
+            trace.lastAckAt = performance.now();
+            if (receivedAt !== undefined) trace.maxAckMs = Math.max(trace.maxAckMs, trace.lastAckAt - receivedAt);
+          }
+          return post(message);
+        };
+      }
+    };
+    undefined;
+  `);
+  const phase = name => study && contents.executeJavaScript(
+    'captureTrace.phases.push({name:' + JSON.stringify(name) + ', at:performance.now(), dropped:captureTrace.dropped, delivered:captureTrace.delivered})');
+  if (study && study !== 'baseline') {
+    assert.ok(['glass','hud'].includes(study));
+    const bundle = require('node:fs').readFileSync(path.join(__dirname, '../dist/visual-smoke/engine.js'), 'utf8');
+    await contents.executeJavaScript(bundle + '\nwindow.fixtureStudy=VisualStudy.attach(' + JSON.stringify(study) + ');undefined');
+  }
+  const diagnostics = () => contents.executeJavaScript(`Object.fromEntries(
+    [...document.querySelectorAll('.diagnostics dt')].map(dt => [dt.textContent,dt.nextElementSibling.textContent]))`);
   await click('Start voice');
   await until(async () => (await snapshot()).micReady && fixture.micPackets > 0, 'synthetic microphone ready');
   const before = await snapshot();
@@ -292,6 +336,12 @@ async function smokeContinuity(window, contents, checkPermission) {
     'document.querySelector(".orb").dataset.state === ' + JSON.stringify(state),
   ), 'voice presentation reaches ' + state);
   await checkState('listening');
+  if (study) {
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await phase('steady-start');
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    await phase('steady-end');
+  }
   fixture.receive({ serverContent: { outputTranscription: { text: 'Fixture reply' } } });
   await checkState('processing');
   await until(() => contents.executeJavaScript("document.querySelector('.reply-card').textContent.includes('Fixture reply')"), 'initial caption');
@@ -308,11 +358,16 @@ async function smokeContinuity(window, contents, checkPermission) {
   await checkState('speaking');
   await until(() => contents.executeJavaScript('parseFloat(document.querySelector(".orb").dataset.signal) > 0'), 'orb reacts to nonzero output PCM');
   // Stall only the renderer's control thread. The real Web Audio clock keeps running.
+  await phase('stall-start');
   await contents.executeJavaScript(`
     Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Floating Companion').click();
     const resumeAt = performance.now() + 225;
     while (performance.now() < resumeAt) {}
   `, true);
+  if (study) {
+    await new Promise(resolve => setTimeout(resolve, 120));
+    await phase('stall-end');
+  }
   await until(async () => (await snapshot()).mode === 'companion', 'native mode switch');
   assert.equal((await snapshot()).mode, 'companion');
   assert.equal(contents.getOSProcessId(), rendererPid);
@@ -352,9 +407,50 @@ async function smokeContinuity(window, contents, checkPermission) {
     when - timeline[i].when - timeline[i].duration)));
   console.log('Mode-switch stress: 225 ms renderer delay, largest scheduled audio gap ' + gapMs + ' ms');
   assert.equal(gapMs, 0, 'queued audio should play continuously during a mode switch');
+  if (study) {
+    await phase('burst-end');
+    const counters = await diagnostics();
+    console.log(study, 'post-stall audio', JSON.stringify(counters));
+    assert.equal(counters['Underruns / longest'], '0 / 0 ms');
+    assert.equal(counters['Overflowed turns'], '0');
+    // The worklet allows one unacknowledged 40 ms input frame. The forced
+    // 225 ms main-thread stall can drop mic frames even on the original UI.
+    assert.equal(counters['Dropped playback / mic'].split(' / ')[0], '0');
+    // Pace a separate sustained playback case so each transition occurs during
+    // audio and the renderer has time to acknowledge each worklet message.
+    const startIndex = await contents.executeJavaScript('window.fixtureStarts');
+    const sustained = Array.from({length: 400}, () => parts[0]);
+    fixture.receive({serverContent:{modelTurn:{parts:sustained},turnComplete:true}});
+    await until(() => contents.executeJavaScript('window.fixtureStarts > ' + startIndex), 'sustained playback started');
+    await phase('round-trips-start');
+    for (let i = 0; i < 20; i++) {
+      await switchTo('companion');
+      await new Promise(resolve => setTimeout(resolve, 70));
+      await switchTo('command');
+      await new Promise(resolve => setTimeout(resolve, 70));
+    }
+    assert.ok(await contents.executeJavaScript('window.fixtureEnds < ' + (startIndex + sustained.length)), 'twentieth round trip finishes while playback is ongoing');
+    await phase('round-trips-end');
+    await until(() => contents.executeJavaScript('window.fixtureEnds === ' + (startIndex + sustained.length)), 'sustained playback finished');
+    const sustainedTimeline = (await contents.executeJavaScript('window.fixtureTimeline')).slice(startIndex);
+    assert.equal(sustainedTimeline.length, sustained.length);
+    assert.ok(sustainedTimeline.slice(1).every((item,i) => Math.abs(item.when - sustainedTimeline[i].when - sustainedTimeline[i].duration) < 1e-6));
+    const finalCounters = await diagnostics();
+    assert.equal(finalCounters['Underruns / longest'], '0 / 0 ms');
+    assert.equal(finalCounters['Overflowed turns'], '0');
+    assert.equal(finalCounters['Dropped playback / mic'].split(' / ')[0], '0');
+    const renderer = study === 'baseline' ? null : await contents.executeJavaScript('window.fixtureStudy.stats()');
+    if (renderer) {
+      assert.ok(renderer.frames > 3);
+      assert.equal(renderer.backend, study === 'glass' ? 'WebGL' : 'Canvas 2D');
+    }
+    console.log('AUDIO_COMPARISON', JSON.stringify({
+      study, renderer, counters: finalCounters, trace: await contents.executeJavaScript('captureTrace'),
+    }));
+  }
   const after = await snapshot();
   assert.equal(after.voice.id, before.voice.id);
-  assert.equal(after.voice.turns, 1);
+  assert.equal(after.voice.turns, study ? 2 : 1);
   assert.equal(after.voice.provider, 'live');
   assert.ok(after.revision > before.revision);
   assert.equal(fixture.connects, 1);

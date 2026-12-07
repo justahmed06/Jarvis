@@ -14,7 +14,10 @@
     "test": "vitest run",
     "build:desktop": "vite build --config vite.desktop.config.ts && tsc -p tsconfig.desktop.json",
     "desktop": "npm run build:desktop && electron dist/desktop-main/main.cjs",
-    "test:desktop": "electron scripts/desktop-smoke.cjs"
+    "test:desktop": "electron scripts/desktop-smoke.cjs",
+    "build:spike": "tsc -p tsconfig.desktop.json && vite build --config experiments/visual-spike/vite.config.mjs",
+    "spike:hud": "npm run build:spike && electron experiments/visual-spike/host.cjs hud",
+    "spike:glass": "npm run build:spike && electron experiments/visual-spike/host.cjs glass"
   },
   "dependencies": {
     "@google/genai": "^3.5.0",
