@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdtempSync, readdirSync, rmSync } = require('node:fs');
+const { mkdtempSync, readdirSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { app, BaseWindow, BrowserWindow, ipcMain, webContents } = require('electron');
@@ -25,6 +25,34 @@ live.LiveVoiceSession = class extends live.LiveVoiceSession {
 };
 
 const appearanceBenchmark = process.env.JARVIS_APPEARANCE_BENCHMARK;
+const audioTracePath = process.env.JARVIS_AUDIO_TRACE;
+const replayStallMs = Number(process.env.JARVIS_AUDIO_REPLAY_STALL_MS ?? 0);
+const replayThread = process.env.JARVIS_AUDIO_REPLAY_THREAD ?? 'renderer';
+const replayAfterMoves = process.env.JARVIS_AUDIO_REPLAY_AFTER_MOVES === '1';
+const nativeTransfers = !audioTracePath || process.env.JARVIS_AUDIO_SKIP_TRANSFERS !== '1';
+const mainTrace = [];
+const mainMark = (event, ...details) => {
+  if (audioTracePath) mainTrace.push([performance.timeOrigin + performance.now(), event, ...details]);
+};
+if (audioTracePath) {
+  assert.equal(process.env.JARVIS_SPIKE_SMOKE, 'integrated');
+  assert.ok(Number.isInteger(replayStallMs) && replayStallMs >= 0 && replayStallMs <= 1000);
+  assert.ok(['main', 'renderer'].includes(replayThread));
+  const { WindowPresentation } = require('../dist/desktop-main/presentation.cjs');
+  const originalSwitch = WindowPresentation.prototype.switchTo;
+  WindowPresentation.prototype.switchTo = function(mode) {
+    mainMark('transfer-start', this.mode, mode);
+    try { return originalSwitch.call(this, mode); }
+    finally { mainMark('transfer-end', mode); }
+  };
+  let lastTick = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    const delay = now - lastTick;
+    if (delay > 35) mainMark('main-tick-gap', delay);
+    lastTick = now;
+  }, 10).unref();
+}
 const cockpitFixturePaths = new Set(appearanceBenchmark ? [] : ['/index.html', '/settings.html']);
 let observeInitialError = !appearanceBenchmark;
 app.on('web-contents-created', (_event, contents) => {
@@ -38,6 +66,11 @@ const registerIpc = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => registerIpc(channel, (event, ...args) => {
   if (channel === 'cockpit:get' && cockpitFixturePaths.delete(new URL(event.senderFrame.url).pathname)) {
     throw new Error('Synthetic initial cockpit fetch failure');
+  }
+  if (audioTracePath && (channel === 'cockpit:presentation' || channel === 'voice:audio')) {
+    mainMark('ipc-received', channel);
+    try { return handler(event, ...args); }
+    finally { mainMark('ipc-returned', channel); }
   }
   return handler(event, ...args);
 });
@@ -54,7 +87,20 @@ app.on('session-created', (desktopSession) => {
   desktopSession.protocol.handle = (scheme, handler) => serve(scheme, async (request) => {
     const response = await handler(request);
     if (scheme !== 'jarvis' || !response.ok || !/\/assets\/index-[\w-]+\.js$/.test(request.url)) return response;
-    return new Response(`
+    const trace = audioTracePath ? `
+      window.audioStressTrace = [];
+      window.__audioStress = (event, ...details) => {
+        window.audioStressTrace.push([performance.timeOrigin + performance.now(), event, ...details]);
+      };
+      let stressLastTick = performance.now();
+      setInterval(() => {
+        const now = performance.now();
+        const delay = now - stressLastTick;
+        if (delay > 35) window.__audioStress('renderer-tick-gap', delay);
+        stressLastTick = now;
+      }, 10);
+    ` : '';
+    return new Response(trace + `
       const originalMatchMedia = window.matchMedia.bind(window);
       window.fixtureMotion = new EventTarget();
       window.fixtureMotion.matches = ${!appearanceBenchmark};
@@ -98,7 +144,8 @@ async function smoke() {
   assert.equal(contents.getLastWebPreferences().nodeIntegration, false);
   assert.deepEqual(await contents.executeJavaScript('[typeof require, typeof process]'), ['undefined', 'undefined']);
   assert.equal(await contents.executeJavaScript("document.querySelector('.appearance-control select').value"), 'aura');
-  assert.equal(await contents.executeJavaScript("document.querySelector('#live-context').hidden"), true);
+  const legacyLayout = audioTracePath && await contents.executeJavaScript("!document.querySelector('.motion-control')");
+  if (!legacyLayout) assert.equal(await contents.executeJavaScript("document.querySelector('#live-context').hidden"), true);
   assert.deepEqual(await contents.executeJavaScript('Object.keys(window.jarvisDesktop)'), [
     'getCockpit', 'onCockpit', 'setPresentation', 'setCompanionExpanded', 'setCompanionPinned', 'closeCompanion', 'openSettings', 'captureReady',
     'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
@@ -107,10 +154,12 @@ async function smoke() {
     "document.querySelector('[role=alert]')?.textContent === 'Desktop status unavailable.'",
   ), 'primary displays initial fetch failure');
   observeInitialError = false;
-  assert.equal(await contents.executeJavaScript(`document.querySelector('.orb canvas').dataset.motion`), 'reduced');
-  await contents.executeJavaScript(`document.querySelector('.motion-control').click()`);
-  await until(() => contents.executeJavaScript(`document.querySelector('.orb canvas').dataset.motion === 'active'`),
-    'explicit per-run animation override enables motion');
+  if (!legacyLayout) {
+    assert.equal(await contents.executeJavaScript(`document.querySelector('.orb canvas').dataset.motion`), 'reduced');
+    await contents.executeJavaScript(`document.querySelector('.motion-control').click()`);
+    await until(() => contents.executeJavaScript(`document.querySelector('.orb canvas').dataset.motion === 'active'`),
+      'explicit per-run animation override enables motion');
+  }
   await contents.executeJavaScript(`
     window.fixtureMotion.matches = false;
     window.fixtureMotion.dispatchEvent(new Event('change'));
@@ -343,6 +392,7 @@ async function smokeContinuity(window, contents, checkPermission) {
         let receivedAt;
         this.port.addEventListener('message', ({data}) => {
           receivedAt = performance.now();
+          window.__audioStress?.('mic-received', data.dropped);
           trace.delivered++;
           if (data.dropped > trace.dropped) {
             trace.losses.push({at: receivedAt, count: data.dropped - trace.dropped,
@@ -355,6 +405,7 @@ async function smokeContinuity(window, contents, checkPermission) {
           if (message === 'ready') {
             trace.lastAckAt = performance.now();
             if (receivedAt !== undefined) trace.maxAckMs = Math.max(trace.maxAckMs, trace.lastAckAt - receivedAt);
+            window.__audioStress?.('mic-ack', receivedAt === undefined ? null : trace.lastAckAt - receivedAt);
           }
           return post(message);
         };
@@ -363,7 +414,8 @@ async function smokeContinuity(window, contents, checkPermission) {
     undefined;
   `);
   const phase = name => study && contents.executeJavaScript(
-    'captureTrace.phases.push({name:' + JSON.stringify(name) + ', at:performance.now(), dropped:captureTrace.dropped, delivered:captureTrace.delivered})');
+    'captureTrace.phases.push({name:' + JSON.stringify(name) + ', at:performance.now(), dropped:captureTrace.dropped, delivered:captureTrace.delivered});' +
+    'window.__audioStress?.("phase",' + JSON.stringify(name) + ');undefined');
   if (study && !integrated && study !== 'baseline') {
     assert.ok(['glass','hud'].includes(study));
     const bundle = require('node:fs').readFileSync(path.join(__dirname, '../dist/visual-smoke/engine.js'), 'utf8');
@@ -400,6 +452,7 @@ async function smokeContinuity(window, contents, checkPermission) {
   const parts = Array.from({ length: packetCount }, () => ({
     inlineData: { mimeType: 'audio/pcm;rate=24000', data: packet },
   }));
+  mainMark('provider-burst', parts.length);
   fixture.receive({ serverContent: { modelTurn: { parts }, outputTranscription: { text: ' continues.' } } });
   fixture.receive({ serverContent: { turnComplete: true } });
   await until(() => contents.executeJavaScript('window.fixtureStarts >= 6'), 'playback started');
@@ -408,7 +461,8 @@ async function smokeContinuity(window, contents, checkPermission) {
   // Stall only the renderer's control thread. The real Web Audio clock keeps running.
   await phase('stall-start');
   await contents.executeJavaScript(`
-    document.querySelector('[aria-label="Floating Companion"]').click();
+    [...document.querySelectorAll('button')]
+      .find(button => (button.getAttribute('aria-label') || button.textContent.trim()) === 'Floating Companion').click();
     const resumeAt = performance.now() + 225;
     while (performance.now() < resumeAt) {}
   `, true);
@@ -469,6 +523,7 @@ async function smokeContinuity(window, contents, checkPermission) {
     // Pace a sustained second reply to exercise the real controls during speech.
     const startIndex = await contents.executeJavaScript('window.fixtureStarts');
     const sustained = Array.from({length: 400}, () => parts[0]);
+    mainMark('provider-burst', sustained.length);
     fixture.receive({serverContent:{outputTranscription:{text:'One persistent session.'},
       modelTurn:{parts:sustained},turnComplete:true}});
     await until(() => contents.executeJavaScript('window.fixtureStarts > ' + startIndex), 'sustained playback started');
@@ -478,7 +533,10 @@ async function smokeContinuity(window, contents, checkPermission) {
     const moveWhileSpeaking = async (mode) => {
       if (!integrated) return switchTo(mode);
       const label = mode === 'companion' ? 'Floating Companion' : 'Command Center';
-      await contents.executeJavaScript(`document.querySelector('button[aria-label="${label}"]').click()`);
+      await contents.executeJavaScript(`
+        [...document.querySelectorAll('button')]
+          .find(button => (button.getAttribute('aria-label') || button.textContent.trim()) === ${JSON.stringify(label)}).click()
+      `);
       await until(async () => (await snapshot()).mode === mode, 'native presentation switches through its UI control');
     };
     const checkAppearance = (appearance, mode) => until(() => contents.executeJavaScript(`
@@ -488,6 +546,23 @@ async function smokeContinuity(window, contents, checkPermission) {
       document.querySelector('main').className === ${JSON.stringify(mode === 'command' ? 'cockpit' : 'companion')}
     `), appearance + ' in ' + mode);
     const styles = ['stark', 'aura', 'phantom'];
+    const replayStall = async () => {
+      if (!audioTracePath || !replayStallMs) return;
+      if (replayThread === 'main') {
+        mainMark('replay-stall-start');
+        const end = performance.now() + replayStallMs;
+        while (performance.now() < end) {}
+        mainMark('replay-stall-end');
+      } else {
+        await contents.executeJavaScript(`
+          window.__audioStress('replay-stall-start');
+          const until = performance.now() + ${replayStallMs};
+          while (performance.now() < until) {}
+          window.__audioStress('replay-stall-end');
+          undefined;
+        `);
+      }
+    };
     assert.equal(await contents.executeJavaScript("document.querySelector('.orb').dataset.appearance"), 'aura');
     for (let i = 0; i < (study ? 20 : 6); i++) {
       const appearance = styles[i % styles.length];
@@ -497,8 +572,8 @@ async function smokeContinuity(window, contents, checkPermission) {
         await checkAppearance(appearance, 'command');
         await contents.executeJavaScript("window.surfaceBeforeMove = document.querySelector('.orb canvas'); undefined");
       }
-      await moveWhileSpeaking('companion');
-      if (integrated) {
+      if (nativeTransfers) await moveWhileSpeaking('companion');
+      if (integrated && nativeTransfers) {
         await checkAppearance(appearance, 'companion');
         await checkState('speaking');
         assert.equal(await contents.executeJavaScript("window.surfaceBeforeMove === document.querySelector('.orb canvas')"), true);
@@ -508,17 +583,29 @@ async function smokeContinuity(window, contents, checkPermission) {
         await select(next);
         await checkAppearance(next, 'companion');
       }
+      if (!replayAfterMoves && i === 6) await replayStall();
       await new Promise(resolve => setTimeout(resolve, 70));
-      await moveWhileSpeaking('command');
+      if (nativeTransfers) await moveWhileSpeaking('command');
       await new Promise(resolve => setTimeout(resolve, 70));
     }
     assert.ok(await contents.executeJavaScript('window.fixtureEnds < ' + (startIndex + sustained.length)), 'twentieth round trip finishes while playback is ongoing');
     await phase('round-trips-end');
+    if (audioTracePath && replayAfterMoves && replayStallMs) {
+      // Let the previous one-shot prime drain before replaying the stall.
+      await new Promise(resolve => setTimeout(resolve, 200));
+      await replayStall();
+    }
     await until(() => contents.executeJavaScript('window.fixtureEnds === ' + (startIndex + sustained.length)), 'sustained playback finished', 12_000);
     const sustainedTimeline = (await contents.executeJavaScript('window.fixtureTimeline')).slice(startIndex);
     assert.equal(sustainedTimeline.length, sustained.length);
     const sustainedGap = Math.max(0, ...sustainedTimeline.slice(1).map((item, i) =>
       item.when - sustainedTimeline[i].when - sustainedTimeline[i].duration));
+    if (audioTracePath) {
+      const rendererTrace = await contents.executeJavaScript('window.audioStressTrace');
+      assert.ok(rendererTrace.some(([, event]) => event === 'enqueue'), 'build the trace renderer first');
+      writeFileSync(audioTracePath, JSON.stringify({nativeTransfers, replayStallMs, replayThread, replayAfterMoves,
+        mainTrace, rendererTrace, counters: await diagnostics()}));
+    }
     console.log('Sustained switch stress: largest scheduled audio gap ' + (sustainedGap * 1000).toFixed(3) + ' ms');
     assert.ok(sustainedTimeline.slice(1).every((item, i) =>
       Math.abs(item.when - sustainedTimeline[i].when - sustainedTimeline[i].duration) < 1e-6),
@@ -612,7 +699,12 @@ async function run() {
   app.quit();
 }
 
-void run().catch((error) => {
+void run().catch(async (error) => {
+  if (audioTracePath) {
+    const contents = webContents.getAllWebContents().find(wc => wc.getURL() === origin);
+    const rendererTrace = await contents?.executeJavaScript('window.audioStressTrace').catch(() => null);
+    if (rendererTrace) writeFileSync(audioTracePath + '.failed', JSON.stringify({nativeTransfers, replayStallMs, mainTrace, rendererTrace, error: error.message}));
+  }
   clearTimeout(timeout);
   console.error(error);
   app.exit(1);

@@ -2,6 +2,9 @@ import workletUrl from './capture.worklet.js?url';
 import { decodePcm16, encodePcm16 } from './pcm.js';
 import { PlaybackQueue, PLAYBACK_RATE } from './playback-queue.js';
 
+const RESIZE_LOOKAHEAD_SECONDS = 0.65;
+const RESIZE_SETTLING_SECONDS = 0.75;
+
 function signalLevel(samples: Float32Array, start = 0, count = samples.length) {
   let squares = 0;
   let measured = 0;
@@ -22,6 +25,7 @@ export class VoiceAudio {
   private lastInputFrame = -Infinity;
   private queue = new PlaybackQueue();
   private pumpTimer?: ReturnType<typeof setTimeout>;
+  private resizeProtectionUntil = -Infinity;
   private playbackLatencyMs?: number;
   private manualInterruptions = 0;
   private lastDiagnosticsAt = -Infinity;
@@ -92,22 +96,24 @@ export class VoiceAudio {
   }
 
   prepareForResize() {
+    this.resizeProtectionUntil = this.playback.currentTime + RESIZE_SETTLING_SECONDS;
     if (this.pumpTimer === undefined) return;
     clearTimeout(this.pumpTimer);
-    // Submit already buffered PCM before native sizing can delay the renderer.
-    // This changes neither the audio start time nor the normal pump horizon.
-    this.pump(0.35);
+    // Prime already received PCM and keep the wider horizon across timer
+    // callbacks while the native resize and renderer are settling.
+    this.pump();
   }
 
-  private pump(lookahead?: number) {
+  private pump() {
     this.pumpTimer = undefined;
     if (this.closed) return;
+    const lookahead = this.playback.currentTime < this.resizeProtectionUntil ? RESIZE_LOOKAHEAD_SECONDS : undefined;
     let chunk = this.queue.takeReady(this.playback.currentTime, lookahead);
     while (chunk) {
       this.schedule(chunk);
       chunk = this.queue.takeReady(this.playback.currentTime, lookahead);
     }
-    const delay = this.queue.nextPumpDelay(this.playback.currentTime);
+    const delay = this.queue.nextPumpDelay(this.playback.currentTime, lookahead);
     if (delay !== undefined) this.pumpTimer = setTimeout(() => this.pump(), delay);
     this.reportDiagnostics();
   }
@@ -175,6 +181,7 @@ export class VoiceAudio {
     if (manual) this.manualInterruptions++;
     clearTimeout(this.pumpTimer);
     this.pumpTimer = undefined;
+    this.resizeProtectionUntil = -Infinity;
     for (const source of this.sources.keys()) {
       source.onended = null;
       source.stop();

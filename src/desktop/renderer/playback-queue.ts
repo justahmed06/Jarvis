@@ -60,8 +60,8 @@ export class PlaybackQueue {
     return { id: chunk.id, pcm: chunk.pcm, start, firstInTurn, receivedAt: chunk.receivedAt };
   }
 
-  nextPumpDelay(now: number): number | undefined {
-    if (this.pending.length) return Math.max(5, ((this.tail ?? now) - now - SCHEDULE_AHEAD_SECONDS) * 1000);
+  nextPumpDelay(now: number, lookahead = SCHEDULE_AHEAD_SECONDS): number | undefined {
+    if (this.pending.length) return Math.max(5, ((this.tail ?? now) - now - lookahead) * 1000);
   }
 
   release(id: number) {

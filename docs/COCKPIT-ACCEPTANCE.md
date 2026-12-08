@@ -20,6 +20,26 @@ The Windows host reported reduced motion, which the production canvas respected 
 
 Under 85–99% host CPU use, the 20-round-trip stress test produced sustained playback gaps on both the previous `76d29d4` head and the visual correction. The maximum scheduled gaps in the matched runs were 271 ms and 261 ms, respectively. Both still completed the separate 225 ms single-stall case without a scheduled gap. The matched stress case keeps its zero-gap assertion.
 
+### Reproduce the traced audio stress
+
+From the Jarvis worktree on Windows, run `npm.cmd run build:desktop` first. The trace builder then replaces the local desktop renderer build with a test-only instrumented bundle. Chromium uses its synthetic microphone, and the smoke harness supplies 20 ms PCM packets without opening Gemini. The second reply contains 400 packets and runs through 20 native round trips. The optional replay inserts an additional 410 ms renderer stall at round trip seven, separate from the original 225 ms case.
+
+```powershell
+node scripts/build-audio-stress.mjs
+$env:JARVIS_SPIKE_SMOKE = 'integrated'
+$env:JARVIS_AUDIO_TRACE = Join-Path (Get-Location) 'dist/audio-stress.json'
+$env:JARVIS_AUDIO_REPLAY_STALL_MS = '410'
+npm.cmd run test:desktop
+Remove-Item Env:JARVIS_SPIKE_SMOKE, Env:JARVIS_AUDIO_TRACE, Env:JARVIS_AUDIO_REPLAY_STALL_MS
+npm.cmd run build:desktop
+```
+
+Set `JARVIS_AUDIO_REPLAY_STALL_MS=0` for unforced playback. Set `JARVIS_AUDIO_REPLAY_AFTER_MOVES=1` and the stall duration to `225` to replay a renderer stall 200 ms after the 20th round trip. Set `JARVIS_AUDIO_SKIP_TRANSFERS=1` to omit the sustained native round trips. With transfers omitted, `JARVIS_AUDIO_REPLAY_THREAD=main` puts the injected stall on Electron’s main thread.
+
+The traced 410 ms renderer replay produced a 104 ms scheduled gap at `76d29d4` and a 111 ms gap at `7c5c1fc`. With the final resize protection the same replay completed all 520 buffers with zero scheduled gaps, underruns, playback drops or overflows. A separate 225 ms replay 200 ms after the round trips also completed with zero gaps on the fix. Synthetic microphone frame drops remain possible during a forced stall. Physical headset and microphone acceptance remains with the owner.
+
+For a comparison with `76d29d4` or `7c5c1fc`, build that source in a separate checkout, run `node scripts/build-audio-stress.mjs <prior-checkout>` from this branch, and copy this branch’s smoke harness into the prior checkout before running it there. Use separate trace output paths for each run. The trace includes enqueue and audio-clock deadlines, capture acknowledgements, IPC and native transition timing, and event-loop gaps. It contains timing and counts only.
+
 ## Reproduce Strike 2 performance
 
 Build the production desktop app and run the same synthetic workload three times. Each round measures the production canvas in all six combinations. Keep the host display awake and avoid covering the benchmark window.
