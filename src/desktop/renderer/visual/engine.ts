@@ -19,6 +19,7 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
   let upgradeTimer: ReturnType<typeof setTimeout> | undefined;
   let raf = 0;
   let lastTime: number | undefined;
+  let lastDraw: number | undefined;
   let phase = 0;
   let elapsed = 0;
   let forcedFallback = false;
@@ -78,12 +79,15 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
       return;
     }
     stop();
+    const at = performance.now();
     const interval = lastTime === undefined ? 0 : now - lastTime;
-    if (measuring && interval > 0) intervals.push(interval);
+    const actualInterval = lastDraw === undefined ? 0 : at - lastDraw;
+    if (measuring && actualInterval > 0) intervals.push(actualInterval);
+    lastDraw = at;
     lastTime = now;
     const dt = Math.min(.12, interval / 1000);
-    if (!resting && !still && interval > 0 && s.quality === 'auto') {
-      adaptive.observe(interval);
+    if (!resting && !still && actualInterval > 0 && s.quality === 'auto') {
+      adaptive.observe(actualInterval);
     }
     if (previousState !== s.state) clear();
     previousState = s.state;
@@ -134,6 +138,7 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
       if (gl) gl.draw(f); else if (ctx) paint2d(ctx, variant, f);
     }
     canvas.dataset.backend = gl ? 'webgl' : ctx ? 'canvas' : 'unavailable';
+    canvas.dataset.qualityTier = String(tier);
     canvas.dataset.animate = String(!still && !dormant && Boolean(ctx || gl));
     frames++;
     const settling = dormant && pose.some((v, i) => Math.abs(v - target[i]) > .01);
@@ -148,7 +153,7 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
       // Windows can temporarily stop delivering compositor callbacks to a
       // visible, inactive WebContentsView after a native move.
       deadlineTimer = setTimeout(() => draw(Math.max(pacer.deadline, performance.now())),
-        Math.max(0, pacer.deadline - performance.now() + 4));
+        Math.max(0, pacer.deadline - performance.now() + (resting ? 4 : 1)));
     }
   }
   function redraw() {
@@ -156,6 +161,7 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
     clearTimeout(upgradeTimer);
     pacer.reset();
     lastTime = undefined;
+    lastDraw = undefined;
     canvas.dataset.animate = 'false';
     if (document.hidden || read().visible === false) return;
     draw(performance.now());

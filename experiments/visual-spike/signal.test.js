@@ -42,10 +42,15 @@ describe('visual spike', () => {
   it('reduces resolution before detail and restores one tier after sustained headroom', () => {
     const quality = new AdaptiveQuality();
     const frames = (count, time) => { for (let i = 0; i < count; i++) quality.observe(time); };
-    frames(11, 52); expect(quality.tier).toBe(0);
-    frames(1, 52); expect(quality.tier).toBe(1);
-    frames(12, 52); expect(quality.tier).toBe(2);
-    frames(299, 33); expect(quality.tier).toBe(2);
+    for (let sample = 0; sample < 3; sample++) {
+      frames(1, 46);
+      frames(14, 33);
+    }
+    expect(quality.tier).toBe(0);
+    frames(3, 33); expect(quality.tier).toBe(1);
+    frames(3, 46);
+    frames(45, 33); expect(quality.tier).toBe(2);
+    frames(254, 33); expect(quality.tier).toBe(2);
     frames(1, 33); expect(quality.tier).toBe(1);
   });
 });

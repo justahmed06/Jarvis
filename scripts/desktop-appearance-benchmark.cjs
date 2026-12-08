@@ -101,6 +101,7 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
             cpuOneCore: +(cpu * 100000 / (end - begin)).toFixed(2),
             gpuPercent: mean(counter?.values(begin, end) ?? []),
             memoryMiB: mean(memory), backend: await js("document.querySelector('.orb canvas').dataset.backend"),
+            qualityTier: await js("Number(document.querySelector('.orb canvas').dataset.qualityTier)"),
             refreshHz: screen.getPrimaryDisplay().displayFrequency };
           appendFileSync(path.join(out, process.env.JARVIS_APPEARANCE_REPORT ?? 'benchmark.ndjson'), JSON.stringify(row) + '\n');
           console.log('APPEARANCE_METRICS', JSON.stringify(row));
