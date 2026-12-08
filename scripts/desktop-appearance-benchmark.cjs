@@ -77,6 +77,7 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
           if (mode === 'companion') await js('jarvisDesktop.setCompanionExpanded(true)');
           await select(appearance);
           if (mode === 'companion') await js('jarvisDesktop.setCompanionExpanded(false)');
+          findHost(mode === 'command' ? 'Jarvis Command Center' : 'Jarvis Companion').moveTop();
           await sleep(3000);
           await until(() => js(`document.querySelector('.orb').dataset.state === '${speaking ? 'speaking' : 'idle'}'`), 'expected voice state');
           const before = app.getAppMetrics();
