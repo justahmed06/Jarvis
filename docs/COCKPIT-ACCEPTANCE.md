@@ -28,7 +28,7 @@ for ($round = 1; $round -le 3; $round++) {
 Remove-Item Env:JARVIS_APPEARANCE_BENCHMARK, Env:JARVIS_APPEARANCE_REPORT, Env:JARVIS_APPEARANCE_ROUND
 ```
 
-The benchmark reports frame intervals and Electron process CPU, GPU and working set in `dist/appearance-evidence`. Set `JARVIS_SPIKE_SMOKE=integrated` for the instrumented 20-round-trip continuity comparison. Its worklet trace keeps the microphone loss observed during the forced stall separate from steady capture and native moves.
+The benchmark reports frame intervals and Electron process CPU, GPU and working set in `dist/appearance-evidence`. It keeps the synthetic provider ahead of the audio clock despite Windows timer drift. Set `JARVIS_SPIKE_SMOKE=integrated` for the instrumented 20-round-trip continuity comparison. Its worklet trace keeps the microphone loss observed during the forced stall separate from steady capture and native moves.
 
 ## Earlier idle-only performance sample
 

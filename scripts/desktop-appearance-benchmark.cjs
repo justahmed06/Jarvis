@@ -56,8 +56,19 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
         await switchMode('command');
         await click('Start voice');
         await until(() => fixture.micPackets > 0, 'synthetic microphone started');
-        submit(22);
-        feed = setInterval(() => submit(5), 500);
+        // Keep a fixed lead against the monotonic clock even if Windows timer
+        // callbacks slip. Otherwise the fixture itself slowly starves playback.
+        const started = performance.now();
+        let submitted = 0;
+        const maintainLead = () => {
+          const target = Math.floor((performance.now() - started + 2200) / 100);
+          if (target > submitted) {
+            submit(target - submitted);
+            submitted = target;
+          }
+        };
+        maintainLead();
+        feed = setInterval(maintainLead, 250);
       }
       for (const mode of ['command', 'companion']) {
         await switchMode(mode);
@@ -100,6 +111,9 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
     console.log('BENCHMARK_AUDIO', JSON.stringify(await js(`Object.fromEntries(
       [...document.querySelectorAll('.diagnostics dt')].map(dt => [dt.textContent,dt.nextElementSibling.textContent]))`)));
     assert.equal(fixture.connects, 1);
+    clearInterval(feed);
+    await click('Stop');
+    await until(async () => !(await js('jarvisDesktop.getCockpit()')).micReady, 'fixture capture released');
   } finally {
     clearInterval(feed);
     counter?.stop();
