@@ -475,6 +475,12 @@ async function smokeContinuity(window, contents, checkPermission) {
     await checkState('speaking');
     await phase('round-trips-start');
     const select = appearance => selectAppearance(contents, appearance);
+    const moveWhileSpeaking = async (mode) => {
+      if (!integrated) return switchTo(mode);
+      const label = mode === 'companion' ? 'Floating Companion' : 'Command Center';
+      await contents.executeJavaScript(`document.querySelector('button[aria-label="${label}"]').click()`);
+      await until(async () => (await snapshot()).mode === mode, 'native presentation switches through its UI control');
+    };
     const checkAppearance = (appearance, mode) => until(() => contents.executeJavaScript(`
       document.querySelectorAll('.orb canvas').length === 1 &&
       document.querySelector('.orb').dataset.appearance === ${JSON.stringify(appearance)} &&
@@ -491,7 +497,7 @@ async function smokeContinuity(window, contents, checkPermission) {
         await checkAppearance(appearance, 'command');
         await contents.executeJavaScript("window.surfaceBeforeMove = document.querySelector('.orb canvas'); undefined");
       }
-      await switchTo('companion');
+      await moveWhileSpeaking('companion');
       if (integrated) {
         await checkAppearance(appearance, 'companion');
         await checkState('speaking');
@@ -503,7 +509,7 @@ async function smokeContinuity(window, contents, checkPermission) {
         await checkAppearance(next, 'companion');
       }
       await new Promise(resolve => setTimeout(resolve, 70));
-      await switchTo('command');
+      await moveWhileSpeaking('command');
       await new Promise(resolve => setTimeout(resolve, 70));
     }
     assert.ok(await contents.executeJavaScript('window.fixtureEnds < ' + (startIndex + sustained.length)), 'twentieth round trip finishes while playback is ongoing');
@@ -511,7 +517,12 @@ async function smokeContinuity(window, contents, checkPermission) {
     await until(() => contents.executeJavaScript('window.fixtureEnds === ' + (startIndex + sustained.length)), 'sustained playback finished', 12_000);
     const sustainedTimeline = (await contents.executeJavaScript('window.fixtureTimeline')).slice(startIndex);
     assert.equal(sustainedTimeline.length, sustained.length);
-    assert.ok(sustainedTimeline.slice(1).every((item,i) => Math.abs(item.when - sustainedTimeline[i].when - sustainedTimeline[i].duration) < 1e-6));
+    const sustainedGap = Math.max(0, ...sustainedTimeline.slice(1).map((item, i) =>
+      item.when - sustainedTimeline[i].when - sustainedTimeline[i].duration));
+    console.log('Sustained switch stress: largest scheduled audio gap ' + (sustainedGap * 1000).toFixed(3) + ' ms');
+    assert.ok(sustainedTimeline.slice(1).every((item, i) =>
+      Math.abs(item.when - sustainedTimeline[i].when - sustainedTimeline[i].duration) < 1e-6),
+    'continuous scheduled audio during sustained switches');
     const finalCounters = await diagnostics();
     assert.equal(finalCounters['Underruns / longest'], '0 / 0 ms');
     assert.equal(finalCounters['Overflowed turns'], '0');

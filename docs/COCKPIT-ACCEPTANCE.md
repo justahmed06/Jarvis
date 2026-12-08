@@ -18,6 +18,8 @@ Unit coverage includes caption configuration, ordered fragments, bounds, interru
 
 The Windows host reported reduced motion, which the production canvas respected at launch. After opting into motion, the production app drew Listening, Processing and Speaking for Stark, Aura and Phantom during three genuine Gemini Live replies. The test fed locally generated spoken prompts through Chromium’s audio test device. It used one capture stream, one Gemini session and the same renderer through the native window moves. Phantom used WebGL while speaking. The run logged one 56 ms underrun classified as late audio, 15 dropped test-input frames, zero dropped playback chunks and zero overflows. Physical microphone retesting remains an owner acceptance step.
 
+Under 85–99% host CPU use, the 20-round-trip stress test produced sustained playback gaps on both the previous `76d29d4` head and the visual correction. The maximum scheduled gaps in the matched runs were 271 ms and 261 ms, respectively. Both still completed the separate 225 ms single-stall case without a scheduled gap. The matched stress case keeps its zero-gap assertion.
+
 ## Reproduce Strike 2 performance
 
 Build the production desktop app and run the same synthetic workload three times. Each round measures the production canvas in all six combinations. Keep the host display awake and avoid covering the benchmark window.
