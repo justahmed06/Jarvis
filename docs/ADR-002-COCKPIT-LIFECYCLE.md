@@ -1,6 +1,6 @@
 # ADR 002 · One primary window owns audio across presentations
 
-The Command Center and Floating Companion use one BrowserWindow, document and mounted voice controller. Electron main changes native bounds and publishes a revisioned snapshot. The control panel opens separately on demand. Switching layouts never starts a microphone, recreates an AudioContext, clears a buffer or reconnects Gemini.
+The Command Center and Floating Companion use one document and mounted voice controller. The initial implementation resized a single BrowserWindow. The frameless Companion uses a separate native BaseWindow, with the existing WebContentsView moved between the two shells. Electron main publishes a revisioned snapshot and the Control Panel opens separately on demand. Switching layouts never starts a microphone, recreates an AudioContext, clears a buffer or reconnects Gemini. Main closes the view and both shells when the primary experience closes.
 
 Main owns the provider, session identity, deadline, presentation and a public snapshot of actual capture readiness. The primary renderer acquires the microphone after explicit Start and reports readiness for the current session. Muting disables transmission. Stop releases the device. A stale readiness report cannot grant microphone permission. Subscribers register before requesting the initial snapshot and ignore older revisions.
 
@@ -10,9 +10,21 @@ Both windows use the in-memory partition, custom protocol, CSP, renderer sandbox
 
 The first physical run confirmed conversational continuity and recorded one audible hiccup with a 51 ms underrun. No microphone frames or playback chunks were dropped and the buffer did not overflow. An Electron stress case reproduced a gap with PCM already in memory by delaying the renderer for 225 ms during a native mode switch. The previous smoke used 200 ms packets. The new test uses 20 ms packets and checks the playback timestamps for gaps.
 
-The mode control now schedules already buffered samples up to 350 ms ahead before asking main to resize the window. The normal 150 ms scheduling horizon and 45 ms startup lead still apply. Cancellation stops the scheduled sources and removes pending PCM. The existing memory and packet limits also apply during a resize. There is no waiting for more audio before changing modes.
+The mode control primes already buffered samples before asking main to resize the window. For 750 ms on the audio clock after each preparation, both the pump and its timer use a 650 ms scheduling horizon. The normal 150 ms horizon and 45 ms startup lead still apply. Cancellation stops the scheduled sources, removes pending PCM and clears resize protection. The existing memory and packet limits also apply during a resize. There is no waiting for more audio before changing modes.
 
 Audio diagnostics now count underruns where PCM was already in the renderer queue and underruns where the next packet had yet to arrive at the renderer at the deadline. The latter can include delayed provider delivery or delayed IPC dispatch. Neither counter is a direct measurement of a network fault. If the queue lacks enough received audio or the renderer stalls longer than the scheduled headroom, a gap remains possible.
+
+The pre-merge Windows trace distinguished the original 225 ms stall, which played continuously, from the later 20-round-trip failure. With the old one-shot 350 ms prime, a 410 ms renderer stall reproduced the later gap with or without a view transfer. A 410 ms main-only stall delayed capture acknowledgements while queued playback continued. In an unforced run, the renderer delayed its pump by 225 ms about 345 ms after the final round trip, when the old pump had returned to its 150 ms horizon. At that deadline 145 packets were already enqueued. A separate post-transition trace showed a 605 ms renderer gap when an ordinary stall coincided with the injected 225 ms block. The 650 ms resize horizon covers that observed interval with scheduling margin.
+
+## Appearance and presentation
+
+The primary React view owns the appearance selection for the lifetime of that renderer. Aura is the default on launch. Stark, Aura and Phantom all read the same voice state and the same measured microphone or scheduled playback level. Appearance selection requires no IPC and stores no preferences.
+
+The selected appearance has one canvas and one frame scheduler. A presentation change reattaches the existing canvas to the destination layout inside the same renderer. An appearance change cancels pending draw callbacks and disposes the old drawing resources, including any WebGL context. Phantom shows Canvas while the selection and presentation settle, then switches to the approved membrane shader. Canvas remains available after a context failure. Stark keeps the segmented rings and shows recent measured amplitude around its speech trace. Aura retains the original Canvas contours and gradients.
+
+The shared scheduler targets 30 fps active and 10 fps idle. Native visibility and Chromium visibility suspend drawing. Reduced motion holds a static pose while accessible voice and caption state continues to update. The app honors the Windows preference initially and offers a per-run opt-in when Windows requests reduced motion. One decision controls both drawing and audio-level sampling. The audio pipeline exposes the latest unquantized level to the canvas through a ref so level updates do not require React layout updates. If display callbacks are delayed after a native move, a deadline timer can submit the next eligible frame. Backing resolution changes wait for size to settle, and sustained missed deadlines reduce resolution before reducing Phantom membrane detail.
+
+Before an appearance change the controller primes already buffered playback using the same limit as a native resize. This preserves the scheduler's normal horizon, interruption behavior and single capture stream. It does not grant additional microphone, display or desktop permissions.
 
 ## Windows acceptance gate
 

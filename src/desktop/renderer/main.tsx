@@ -1,57 +1,175 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ChevronDown, GripHorizontal, Maximize2, Mic, MicOff, Minimize2, PanelRight, Pin, Radio, Settings2, Square, VolumeX, X } from 'lucide-react';
 import { useVoiceController } from './use-voice-controller.js';
+import { voiceState, useVoiceVisual, useVisualMotion } from './voice-visual.js';
 import { ControlPanel } from './settings.js';
-import '../../client/index.css';
+import { AppearanceSelect, useAppearance } from './visual/use-appearance.js';
+import type { Appearance } from './visual/types.js';
 import './shell.css';
 
+const stateLabels = {
+  idle: 'Ready to connect', connecting: 'Connecting', listening: 'Listening', processing: 'Processing',
+  speaking: 'Speaking', muted: 'Mic muted', disconnected: 'Disconnected',
+};
+
 function PrimaryWindow() {
-  const { bridge, setPresentation, snapshot, status, problem, setProblem, starting, micReady, diagnostics, start, stop, toggleMute, interrupt } = useVoiceController();
+  const voice = useVoiceController();
+  const { bridge, setPresentation, setCompanionExpanded, snapshot, status, problem, setProblem, caption, processing, current, starting,
+    micReady, diagnostics, start, stop, toggleMute, interrupt } = voice;
+  const [showContext, setShowContext] = useState(false);
+  const [appearance, setAppearance] = useState<Appearance>('aura');
   const compact = snapshot?.mode === 'companion';
-  const windowError = () => setProblem('Could not update the desktop window.');
+  const expanded = Boolean(snapshot?.expanded);
+  const modeControl = useRef<HTMLButtonElement>(null);
+  const contextControl = useRef<HTMLButtonElement>(null);
+  const previousMode = useRef(snapshot?.mode);
+  useEffect(() => {
+    if (previousMode.current === 'companion' && snapshot?.mode === 'command') modeControl.current?.focus();
+    previousMode.current = snapshot?.mode;
+  }, [snapshot?.mode]);
   const connected = status?.provider === 'live';
   const active = starting || status?.provider === 'connecting' || connected;
-  const label = status ? {
-    disconnected: 'Provider disconnected',
-    connecting: 'Waiting for Gemini Live setup',
-    live: 'Gemini Live connected',
-    error: 'Voice session failed',
-  }[status.provider] : 'Checking session status';
+  const muted = Boolean(status?.muted && micReady);
+  const micState = micReady ? muted ? 'Muted' : 'On' : connected ? 'Opening' : 'Off';
+  const sample = useCallback((measure: boolean) => current.current?.audio.visualFrame(measure)
+    ?? { speaking: false, level: 0 }, [current]);
+  const visible = snapshot?.visible ?? true;
+  const motion = useVisualMotion();
+  const visual = useVoiceVisual(connected && visible, motion.reduced, sample);
+  const state = voiceState(status?.provider, status?.id ?? 0, starting, micReady, muted, processing, visual.speaking);
+  const orb = useAppearance({ appearance, state, compact, visible, reset: voice.visualRevision,
+    level: () => visual.level.current, reduced: motion.reduced });
+  const motionControl = motion.systemReduced && <button className="motion-control" onClick={motion.toggle}
+    aria-pressed={!motion.reduced} title="Override the Windows animation setting for this run">Animate visuals</button>;
+  const appearanceControl = <AppearanceSelect value={appearance} onChange={next => {
+    if (next === appearance) return;
+    current.current?.audio.prepareForResize();
+    setAppearance(next);
+  }}/>;
+  const switchMode = () => void setPresentation(compact ? 'command' : 'companion').catch(windowError);
+  const windowError = () => setProblem('Could not update the desktop window.');
 
-  return (
-    <main className={compact ? "desktop-shell compact" : "desktop-shell"}>
-      <header>
-        <h1>{compact ? 'Jarvis Companion' : 'Jarvis Command Center'}</h1>
-        <button onClick={() => void setPresentation(compact ? 'command' : 'companion').catch(windowError)}>
-          {compact ? 'Command Center' : 'Floating Companion'}
-        </button>
-        <button onClick={() => void bridge?.openSettings().catch(windowError)}>Settings</button>
-      </header>
-      {(!compact || !active) && <p className="desktop-status">Start opens the microphone and sends audio to Google Gemini. Use a headset and speak only nonsensitive test phrases.</p>}
-      <p className="desktop-status" role="status">{label}</p>
-      {(problem || status?.message) && <p role="alert">{problem || status?.message}</p>}
-      <p className="desktop-status">Session {status?.id ?? 0}. Model {status?.model || 'unavailable'}. Voice {status?.voice || 'unavailable'}. Microphone {micReady ? (status?.muted ? 'muted' : 'on') : (connected && starting ? 'opening' : 'off')}.</p>
-      <p className="desktop-status">Provider turns ended {status?.turns ?? 0}. Barge-ins reported {status?.interruptions ?? 0}.</p>
-      <div className="voice-controls">
-        <button className="btn btn-primary" disabled={!status || active} onClick={() => void start()}>
-          {status?.id && !active ? 'Reconnect (new conversation)' : 'Start voice test'}
-        </button>
-        <button className="btn btn-secondary" disabled={!connected || !micReady} onClick={() => void toggleMute()}>
-          {status?.muted ? 'Unmute' : 'Mute'}
-        </button>
-        <button className="btn btn-secondary" disabled={!connected} onClick={interrupt}>Interrupt playback</button>
-        <button className="btn btn-secondary" disabled={!active} onClick={() => stop()}>Stop</button>
+  const controls = <div className="voice-controls" aria-label="Voice controls">
+    {!active && <button className="action primary" disabled={!status} onClick={() => void start()}>
+      <Mic size={16} aria-hidden="true"/>{status?.id ? 'Reconnect' : 'Start voice'}
+    </button>}
+    {active && <>
+      <button className="action" disabled={!connected || !micReady} onClick={() => void toggleMute()}>
+        {muted ? <MicOff size={15} aria-hidden="true"/> : <Mic size={15} aria-hidden="true"/>}{muted ? 'Unmute' : 'Mute'}
+      </button>
+      <button className="action" disabled={!connected} onClick={interrupt}><VolumeX size={15} aria-hidden="true"/>Interrupt</button>
+      <button className="action stop" onClick={() => stop()}><Square size={13} aria-hidden="true"/>Stop</button>
+    </>}
+  </div>;
+
+  const statusLabel = <div className="voice-state" data-state={state}>
+    <span className="indicator" aria-hidden="true"/><span role="status">{stateLabels[state]}</span>
+    {muted && state !== 'muted' && <span className="mic-qualifier">Mic muted</span>}
+  </div>;
+  const captionText = <p className={caption ? 'caption-text' : 'muted-text'}>{caption || 'No captions received yet.'}</p>;
+  const error = (problem || status?.message) && <p className="notice" role="alert">{problem || status?.message}</p>;
+
+  const overflow = !!diagnostics?.overflowTurns && <p className="notice" role="status">Playback reached its queue limit and shortened a reply.</p>;
+
+  if (compact) return <main className="companion" data-expanded={expanded}>
+    <header className="companion-header" aria-label="Drag Companion">
+      {orb}
+      <div className="companion-identity">
+        <h1>Jarvis Companion</h1>
+        {statusLabel}
       </div>
-      {!compact && diagnostics && <section className="desktop-status" aria-label="Audio diagnostics">
-        <h2>Audio diagnostics</h2>
-        <p>Latest reply playback latency estimate {diagnostics.playbackLatencyMs === undefined ? 'pending' : `${diagnostics.playbackLatencyMs} ms`} from audio receipt to device presentation.</p>
-        <p>Queued audio {diagnostics.queuedMs} ms. Peak {diagnostics.peakQueuedMs} ms. Peak reserved buffer {Math.ceil(diagnostics.peakReservedBytes / 1024)} KiB.</p>
-        <p>Playback underruns {diagnostics.underruns}. Longest underrun {diagnostics.longestGapMs} ms. Manual interruptions {diagnostics.manualInterruptions}.</p>
-        <p>Underruns with audio already queued {diagnostics.queuedUnderruns}. Underruns with audio received after the playback deadline {diagnostics.lateAudioUnderruns}.</p>
-        <p>Overflowed turns {diagnostics.overflowTurns}. Dropped playback chunks {diagnostics.droppedChunks}. Dropped microphone frames {diagnostics.droppedMicFrames}.</p>
-      </section>}
-      {!!diagnostics?.overflowTurns && <p role="status">Playback reached its queue limit and shortened a reply. Ask for a shorter answer or interrupt playback.</p>}
-    </main>
-  );
+      <GripHorizontal className="drag-grip" size={13} aria-hidden="true"/>
+      <div className="companion-actions">
+        <button className="icon-control" title={expanded ? 'Collapse Companion' : 'Expand Companion'}
+          aria-label={expanded ? 'Collapse Companion' : 'Expand Companion'} aria-expanded={expanded} aria-controls="companion-details"
+          onClick={() => void setCompanionExpanded(!expanded).catch(windowError)}><ChevronDown size={15}/></button>
+        <button className="icon-control" onClick={switchMode} aria-label="Command Center" title="Command Center"><Maximize2 size={14}/></button>
+        <button className="icon-control" onClick={() => void bridge?.closeCompanion().catch(windowError)}
+          aria-label="Close Jarvis" title="Close Jarvis"><X size={15}/></button>
+      </div>
+    </header>
+    <div id="companion-details" className="companion-details" hidden={!expanded}>
+      <div className="companion-controls">
+        {controls}
+        <button className="icon-control" aria-label="Always on top" title="Always on top" aria-pressed={snapshot?.pinned ?? false}
+          onClick={() => void bridge?.setCompanionPinned(!snapshot?.pinned).catch(windowError)}><Pin size={15}/></button>
+      </div>
+      {appearanceControl}
+      {motionControl}
+      {error}
+      {overflow}
+      {!active && <p className="muted-text">Start shares microphone audio with Google.</p>}
+      <section className="companion-caption" aria-label="Reply captions"><h2>Reply captions</h2>{captionText}</section>
+    </div>
+  </main>;
+
+  return <main className="cockpit">
+    <header className="topbar">
+      <div className="identity"><span className="product">JARVIS</span><h1>Command Center</h1></div>
+      <nav aria-label="Cockpit controls">
+        {appearanceControl}
+        <button className="icon-control" ref={modeControl} onClick={switchMode} aria-label="Floating Companion" title="Floating Companion"><Minimize2 size={16} aria-hidden="true"/></button>
+        <button className="icon-control" ref={contextControl} aria-label="Live Context" title="Live Context" aria-expanded={showContext} aria-controls="live-context" onClick={() => setShowContext(!showContext)}><PanelRight size={17}/></button>
+        <button className="icon-control" aria-label="Settings" title="Settings" onClick={() => void bridge?.openSettings().catch(windowError)}><Settings2 size={18}/></button>
+      </nav>
+    </header>
+    <div className="cockpit-content" data-context={showContext}>
+      <section className="stage" aria-label="Live voice">
+        {error}
+        {orb}
+        <div className="stage-controls">
+          {statusLabel}
+        </div>
+      </section>
+      <aside id="live-context" className="context" hidden={!showContext} aria-label="Live Context">
+        <div className="context-header"><h2>Live Context</h2><button className="icon-control" title="Close Live Context" aria-label="Close Live Context" onClick={() => {
+          setShowContext(false);
+          contextControl.current?.focus();
+        }}><PanelRight size={16}/></button></div>
+        <section className="context-card">
+          <h3><Radio size={14} aria-hidden="true"/>Session</h3>
+          <dl>
+            <div><dt>Provider</dt><dd>Gemini Live</dd></div>
+            <div><dt>Model</dt><dd>{status?.model || 'Unavailable'}</dd></div>
+            <div><dt>Voice</dt><dd>{status?.voice || 'Unavailable'}</dd></div>
+            <div><dt>Microphone</dt><dd>{micState}</dd></div>
+            <div><dt>Session ID</dt><dd>{status?.id || '—'}</dd></div>
+          </dl>
+        </section>
+        <section className="context-card reply-card">
+          <h3>Reply captions</h3>{captionText}
+        </section>
+        <section className="context-card">
+          <h3>Activity</h3>
+          <dl>
+            <div><dt>Provider turns ended</dt><dd>{status?.turns ?? 0}</dd></div>
+            <div><dt>Barge-ins reported</dt><dd>{status?.interruptions ?? 0}</dd></div>
+            <div><dt>Screen capture</dt><dd>Disabled</dd></div>
+          </dl>
+        </section>
+        {diagnostics && <details className="context-card diagnostics">
+          <summary>Audio diagnostics</summary>
+          <dl>
+            <div><dt>Playback latency estimate</dt><dd>{diagnostics.playbackLatencyMs === undefined ? 'Pending' : diagnostics.playbackLatencyMs + ' ms'}</dd></div>
+            <div><dt>Queued / peak audio</dt><dd>{diagnostics.queuedMs} / {diagnostics.peakQueuedMs} ms</dd></div>
+            <div><dt>Peak reserved buffer</dt><dd>{Math.ceil(diagnostics.peakReservedBytes / 1024)} KiB</dd></div>
+            <div><dt>Underruns / longest</dt><dd>{diagnostics.underruns} / {diagnostics.longestGapMs} ms</dd></div>
+            <div><dt>Queued / late underruns</dt><dd>{diagnostics.queuedUnderruns} / {diagnostics.lateAudioUnderruns}</dd></div>
+            <div><dt>Manual interruptions</dt><dd>{diagnostics.manualInterruptions}</dd></div>
+            <div><dt>Overflowed turns</dt><dd>{diagnostics.overflowTurns}</dd></div>
+            <div><dt>Dropped playback / mic</dt><dd>{diagnostics.droppedChunks} / {diagnostics.droppedMicFrames}</dd></div>
+          </dl>
+        </details>}
+      </aside>
+    </div>
+    <footer className="command-controls">
+      {controls}
+      {!active && <p className="muted-text consent">Start shares microphone audio with Google Gemini.{status?.id ? ' Reconnecting starts a new conversation.' : ''}</p>}
+      {motionControl}
+    </footer>
+    {overflow}
+  </main>;
 }
 
 createRoot(document.getElementById('root')!).render(window.jarvisSettings ? <ControlPanel /> : <PrimaryWindow />);

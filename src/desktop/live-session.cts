@@ -5,6 +5,7 @@ import type { LiveConfig } from './live-config.cjs';
 export const CAPTURE_BYTES = 1280; // 40 ms of mono PCM16 at 16 kHz
 const SETUP_TIMEOUT_MS = 15_000;
 export const SESSION_LIMIT_MS = 8 * 60_000;
+const MAX_CAPTION_LENGTH = 4_000;
 const MAX_OUTPUT_BYTES = 96_000;
 
 type Transport = Pick<Session, 'sendRealtimeInput' | 'close'>;
@@ -15,6 +16,8 @@ type Run = {
   timer: ReturnType<typeof setTimeout>;
   discardTurn: boolean;
   responsePending: boolean;
+  captionLength: number;
+  processing: boolean;
   inputBudget: number;
   lastInput: number;
 };
@@ -53,7 +56,7 @@ export class LiveVoiceSession {
       return;
     }
     const run: Run = {
-      setup: false, discardTurn: false, responsePending: false, inputBudget: 8, lastInput: performance.now(),
+      setup: false, discardTurn: false, responsePending: false, captionLength: 0, processing: false, inputBudget: 8, lastInput: performance.now(),
       timer: setTimeout(() => this.fail(run, 'Gemini did not acknowledge setup. Check the project key, model access, and network.'), SETUP_TIMEOUT_MS),
     };
     this.run = run;
@@ -67,6 +70,7 @@ export class LiveVoiceSession {
         model: this.config.model,
         config: {
           responseModalities: [Modality.AUDIO],
+          outputAudioTranscription: this.config.captions === false ? undefined : {},
           systemInstruction: this.config.personality,
           speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.config.voice } } },
         },
@@ -111,14 +115,25 @@ export class LiveVoiceSession {
     const activity = message.voiceActivity?.voiceActivityType;
     const hasInputActivity = activity === VoiceActivityType.ACTIVITY_START || activity === VoiceActivityType.ACTIVITY_END;
     // Gemini can report user speech or model content before the first PCM packet arrives.
-    if (hasInputActivity || content?.modelTurn) run.responsePending = true;
+    if (hasInputActivity || content?.modelTurn || content?.outputTranscription?.text) run.responsePending = true;
+    if (hasInputActivity) this.setProcessing(run, activity === VoiceActivityType.ACTIVITY_END && !run.discardTurn);
     if (!content) return;
     if (content.interrupted) {
       run.discardTurn = true;
+      this.setProcessing(run, false);
       this.clearPlayback('barge-in');
       this.update({ interruptions: this.status.interruptions + 1 });
     }
     if (!run.discardTurn) {
+      const transcription = content.outputTranscription?.text;
+      if (content.modelTurn || transcription) this.setProcessing(run, true);
+      if (this.config.captions !== false && typeof transcription === 'string') {
+        const text = transcription.slice(0, MAX_CAPTION_LENGTH - run.captionLength);
+        if (text) {
+          run.captionLength += text.length;
+          this.emit({ type: 'caption', id: this.status.id, text });
+        }
+      }
       for (const part of content.modelTurn?.parts ?? []) {
         const blob = part.inlineData;
         if (!blob?.data || !/^audio\/pcm(?:\s*;\s*rate=24000)?$/i.test(blob.mimeType ?? '')
@@ -131,6 +146,8 @@ export class LiveVoiceSession {
     }
     if (content.turnComplete) {
       run.discardTurn = false;
+      run.captionLength = 0;
+      this.setProcessing(run, activity === VoiceActivityType.ACTIVITY_END);
       run.responsePending = hasInputActivity;
       this.emit({ type: 'turn-ended', id: this.status.id });
       this.update({ turns: this.status.turns + 1 });
@@ -168,6 +185,7 @@ export class LiveVoiceSession {
   interrupt(id: number) {
     if (id !== this.status.id || !this.run || this.status.provider !== 'live') return;
     if (this.run.responsePending) this.run.discardTurn = true;
+    this.setProcessing(this.run, false);
     this.clearPlayback('manual');
   }
 
@@ -188,6 +206,12 @@ export class LiveVoiceSession {
 
   private fail(run: Run, message: string) {
     if (this.run === run) this.finish('error', message);
+  }
+
+  private setProcessing(run: Run, active: boolean) {
+    if (run.processing === active) return;
+    run.processing = active;
+    this.emit({ type: 'processing', id: this.status.id, active });
   }
 
   private clearPlayback(reason: Extract<VoiceEvent, { type: 'clear' }>['reason']) {

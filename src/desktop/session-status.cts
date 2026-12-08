@@ -12,6 +12,8 @@ export interface DesktopSessionStatus {
 export type VoiceEvent =
   | { type: 'status'; status: DesktopSessionStatus }
   | { type: 'audio'; id: number; pcm: Uint8Array }
+  | { type: 'caption'; id: number; text: string }
+  | { type: 'processing'; id: number; active: boolean }
   | { type: 'turn-ended'; id: number }
   | { type: 'clear'; id: number; reason: 'barge-in' | 'manual' | 'session-ended' };
 
@@ -19,6 +21,9 @@ export type Presentation = 'command' | 'companion';
 export interface CockpitSnapshot {
   revision: number;
   mode: Presentation;
+  expanded: boolean;
+  pinned: boolean;
+  visible: boolean;
   voice: DesktopSessionStatus;
   micReady: boolean;
 }
@@ -29,6 +34,9 @@ export interface CockpitReader {
 export interface JarvisDesktop extends CockpitReader {
   setPresentation(mode: Presentation): Promise<void>;
   openSettings(): Promise<void>;
+  setCompanionExpanded(expanded: boolean): Promise<void>;
+  setCompanionPinned(pinned: boolean): Promise<void>;
+  closeCompanion(): Promise<void>;
   captureReady(id: number): Promise<void>;
   getSessionStatus(): Promise<DesktopSessionStatus>;
   startVoice(): Promise<void>;

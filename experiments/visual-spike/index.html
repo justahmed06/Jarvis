@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>Jarvis · rendering study</title></head><body>
+<main>
+<header><b>JARVIS</b><span>Rendering study</span><button id="compact">Float</button></header>
+<section class="stage" aria-label="Rendering experiment">
+<article class="context" hidden><small>CONTEXT PREVIEW</small><h2>Conversation</h2><p>Local audio fixture</p><div class="rule"></div><p>This workspace stays available while Jarvis moves to the corner.</p></article>
+<div class="visual" aria-hidden="true"></div>
+<div class="status"><span class="lamp"></span><strong id="stateName" role="status"></strong></div>
+</section>
+<div class="mini"><button id="expand" aria-label="Expand controls">＋</button><button id="restore" aria-label="Restore Command Center">↗</button><button id="close" aria-label="Close experiment">×</button></div>
+<section class="desk"><h1></h1><div class="controls">
+<label>State<select id="state"><option>idle</option><option>listening</option><option>processing</option><option>speaking</option><option>dormant</option></select></label>
+<label>Quality<select id="quality"><option>auto</option><option>high</option><option>low</option><option>fallback</option></select></label>
+<label>Motion<select id="motion"><option>system</option><option>reduced</option></select></label>
+</div><div class="actions"><button id="play">Play fixture</button><button id="restart">Restart</button><button id="interrupt">Interrupt</button><button id="context">Show context</button><button id="pin" hidden>Pin</button></div>
+<div class="options"><label class="hudOnly"><input id="rings" type="checkbox" checked> Rings</label><label class="hudOnly"><input id="wave" type="checkbox" checked> Speech trace</label><output id="backend"></output></div></section>
+</main><script type="module" src="./lab.jsx"></script></body></html>
