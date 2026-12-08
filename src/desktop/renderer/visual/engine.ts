@@ -69,7 +69,7 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
   function draw(now: number) {
     const s = read();
     if (document.hidden || s.visible === false) return;
-    const still = motion.matches || s.reduced;
+    const still = s.reduced ?? motion.matches;
     const target = poses[s.state];
     const dormant = s.state === 'dormant' || s.state === 'disconnected';
     const resting = s.state === 'idle' || s.state === 'muted' || dormant;
@@ -94,10 +94,11 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
     const progress = still ? 1 : 1 - Math.exp(-dt * 9);
     pose = pose.map((v, i) => v + (target[i] - v) * progress);
     if (still) pose = [...target];
-    if (!still && (s.state === 'speaking' || s.state === 'listening') && now - lastSample >= 25) {
-      const value = s.level();
-      history.copyWithin(1, 0, -1); history[0] = value;
-      energy += (value - energy) * (value > energy ? .88 : .53);
+    const reacting = !still && (s.state === 'speaking' || s.state === 'listening');
+    const level = reacting ? s.level() : 0;
+    if (reacting && now - lastSample >= 25) {
+      history.copyWithin(1, 0, -1); history[0] = level;
+      energy += (level - energy) * (level > energy ? .88 : .53);
       lastSample = now;
     }
     const tier = s.quality === 'low' ? 2 : s.quality === 'auto' ? adaptive.tier : 0;
@@ -122,7 +123,6 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
       auraLight += (light - auraLight) * progress;
       auraPace += (pace - auraPace) * progress;
       auraSpread += (spread - auraSpread) * progress;
-      const level = still || (s.state !== 'speaking' && s.state !== 'listening') ? 0 : s.level();
       auraSignal += (level - auraSignal) * (level > auraSignal ? .54 : .21);
       if (!still) phase += dt * auraPace;
       if (ctx) {
@@ -140,6 +140,8 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
     canvas.dataset.backend = gl ? 'webgl' : ctx ? 'canvas' : 'unavailable';
     canvas.dataset.qualityTier = String(tier);
     canvas.dataset.animate = String(!still && !dormant && Boolean(ctx || gl));
+    canvas.dataset.motion = still ? 'reduced' : dormant ? 'dormant' : 'active';
+    parent.dataset.signal = String(level);
     frames++;
     const settling = dormant && pose.some((v, i) => Math.abs(v - target[i]) > .01);
     if (!still && (ctx || gl) && (!dormant || settling || resizePending)) {
@@ -163,7 +165,11 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
     lastTime = undefined;
     lastDraw = undefined;
     canvas.dataset.animate = 'false';
-    if (document.hidden || read().visible === false) return;
+    if (document.hidden || read().visible === false) {
+      canvas.dataset.motion = 'hidden';
+      parent.dataset.signal = '0';
+      return;
+    }
     draw(performance.now());
     if (deferWebGL && variant === 'phantom' && !gl && !forcedFallback && read().quality !== 'fallback') {
       // Keep the Canvas preview while appearance and native sizing settle.

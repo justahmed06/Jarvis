@@ -50,6 +50,18 @@ const displayMediaHandlers = new WeakMap();
 const permissionChecks = new WeakMap();
 const permissionRequests = new WeakMap();
 app.on('session-created', (desktopSession) => {
+  const serve = desktopSession.protocol.handle.bind(desktopSession.protocol);
+  desktopSession.protocol.handle = (scheme, handler) => serve(scheme, async (request) => {
+    const response = await handler(request);
+    if (scheme !== 'jarvis' || !response.ok || !/\/assets\/index-[\w-]+\.js$/.test(request.url)) return response;
+    return new Response(`
+      const originalMatchMedia = window.matchMedia.bind(window);
+      window.fixtureMotion = new EventTarget();
+      window.fixtureMotion.matches = ${!appearanceBenchmark};
+      window.matchMedia = query => query === '(prefers-reduced-motion: reduce)'
+        ? window.fixtureMotion : originalMatchMedia(query);
+    \n` + await response.text(), { status: response.status, headers: response.headers });
+  });
   const register = desktopSession.setDisplayMediaRequestHandler.bind(desktopSession);
   desktopSession.setDisplayMediaRequestHandler = (handler, options) => {
     displayMediaHandlers.set(desktopSession, handler);
@@ -86,6 +98,7 @@ async function smoke() {
   assert.equal(contents.getLastWebPreferences().nodeIntegration, false);
   assert.deepEqual(await contents.executeJavaScript('[typeof require, typeof process]'), ['undefined', 'undefined']);
   assert.equal(await contents.executeJavaScript("document.querySelector('.appearance-control select').value"), 'aura');
+  assert.equal(await contents.executeJavaScript("document.querySelector('#live-context').hidden"), true);
   assert.deepEqual(await contents.executeJavaScript('Object.keys(window.jarvisDesktop)'), [
     'getCockpit', 'onCockpit', 'setPresentation', 'setCompanionExpanded', 'setCompanionPinned', 'closeCompanion', 'openSettings', 'captureReady',
     'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
@@ -94,12 +107,13 @@ async function smoke() {
     "document.querySelector('[role=alert]')?.textContent === 'Desktop status unavailable.'",
   ), 'primary displays initial fetch failure');
   observeInitialError = false;
+  assert.equal(await contents.executeJavaScript(`document.querySelector('.orb canvas').dataset.motion`), 'reduced');
+  await contents.executeJavaScript(`document.querySelector('.motion-control').click()`);
+  await until(() => contents.executeJavaScript(`document.querySelector('.orb canvas').dataset.motion === 'active'`),
+    'explicit per-run animation override enables motion');
   await contents.executeJavaScript(`
-    const nativeMatchMedia = window.matchMedia.bind(window);
-    const initialMotion = new EventTarget();
-    initialMotion.matches = false;
-    window.fixtureMotion = initialMotion;
-    window.matchMedia = query => query === '(prefers-reduced-motion: reduce)' ? initialMotion : nativeMatchMedia(query);
+    window.fixtureMotion.matches = false;
+    window.fixtureMotion.dispatchEvent(new Event('change'));
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     document.dispatchEvent(new Event('visibilitychange'));
     undefined
@@ -365,6 +379,8 @@ async function smokeContinuity(window, contents, checkPermission) {
     'document.querySelector(".orb").dataset.state === ' + JSON.stringify(state),
   ), 'voice presentation reaches ' + state);
   await checkState('listening');
+  await until(() => contents.executeJavaScript(
+    `Number(document.querySelector('.orb').dataset.signal) > 0`), 'capture level reaches the listening canvas');
   if (study) {
     await new Promise(resolve => setTimeout(resolve, 400));
     await phase('steady-start');
@@ -373,6 +389,9 @@ async function smokeContinuity(window, contents, checkPermission) {
   }
   fixture.receive({ serverContent: { outputTranscription: { text: 'Fixture reply' } } });
   await checkState('processing');
+  const processingFrame = await contents.executeJavaScript("document.querySelector('.orb canvas').toDataURL()");
+  await until(async () => (await contents.executeJavaScript("document.querySelector('.orb canvas').toDataURL()")) !== processingFrame,
+    'provider processing animates before playback');
   await until(() => contents.executeJavaScript("document.querySelector('.reply-card').textContent.includes('Fixture reply')"), 'initial caption');
   const packetCount = 120;
   const samples = Buffer.alloc(960); // 20 ms per packet
@@ -389,7 +408,7 @@ async function smokeContinuity(window, contents, checkPermission) {
   // Stall only the renderer's control thread. The real Web Audio clock keeps running.
   await phase('stall-start');
   await contents.executeJavaScript(`
-    Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === 'Floating Companion').click();
+    document.querySelector('[aria-label="Floating Companion"]').click();
     const resumeAt = performance.now() + 225;
     while (performance.now() < resumeAt) {}
   `, true);

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AudioLines, ChevronDown, GripHorizontal, Maximize2, Mic, MicOff, Minimize2, PanelRight, Pin, Radio, Settings2, Square, VolumeX, X } from 'lucide-react';
+import { ChevronDown, GripHorizontal, Maximize2, Mic, MicOff, Minimize2, PanelRight, Pin, Radio, Settings2, Square, VolumeX, X } from 'lucide-react';
 import { useVoiceController } from './use-voice-controller.js';
-import { voiceState, useVoiceVisual } from './voice-visual.js';
+import { voiceState, useVoiceVisual, useVisualMotion } from './voice-visual.js';
 import { ControlPanel } from './settings.js';
 import { AppearanceSelect, useAppearance } from './visual/use-appearance.js';
 import type { Appearance } from './visual/types.js';
@@ -17,11 +17,12 @@ function PrimaryWindow() {
   const voice = useVoiceController();
   const { bridge, setPresentation, setCompanionExpanded, snapshot, status, problem, setProblem, caption, processing, current, starting,
     micReady, diagnostics, start, stop, toggleMute, interrupt } = voice;
-  const [showContext, setShowContext] = useState(true);
+  const [showContext, setShowContext] = useState(false);
   const [appearance, setAppearance] = useState<Appearance>('aura');
   const compact = snapshot?.mode === 'companion';
   const expanded = Boolean(snapshot?.expanded);
   const modeControl = useRef<HTMLButtonElement>(null);
+  const contextControl = useRef<HTMLButtonElement>(null);
   const previousMode = useRef(snapshot?.mode);
   useEffect(() => {
     if (previousMode.current === 'companion' && snapshot?.mode === 'command') modeControl.current?.focus();
@@ -34,9 +35,13 @@ function PrimaryWindow() {
   const sample = useCallback((measure: boolean) => current.current?.audio.visualFrame(measure)
     ?? { speaking: false, level: 0 }, [current]);
   const visible = snapshot?.visible ?? true;
-  const visual = useVoiceVisual(connected && visible, sample);
+  const motion = useVisualMotion();
+  const visual = useVoiceVisual(connected && visible, motion.reduced, sample);
   const state = voiceState(status?.provider, status?.id ?? 0, starting, micReady, muted, processing, visual.speaking);
-  const orb = useAppearance({ appearance, state, compact, visible, reset: voice.visualRevision, level: visual.level });
+  const orb = useAppearance({ appearance, state, compact, visible, reset: voice.visualRevision,
+    level: () => visual.level.current, reduced: motion.reduced });
+  const motionControl = motion.systemReduced && <button className="motion-control" onClick={motion.toggle}
+    aria-pressed={!motion.reduced} title="Override the Windows animation setting for this run">Animate visuals</button>;
   const appearanceControl = <AppearanceSelect value={appearance} onChange={next => {
     if (next === appearance) return;
     current.current?.audio.prepareForResize();
@@ -91,6 +96,7 @@ function PrimaryWindow() {
           onClick={() => void bridge?.setCompanionPinned(!snapshot?.pinned).catch(windowError)}><Pin size={15}/></button>
       </div>
       {appearanceControl}
+      {motionControl}
       {error}
       {overflow}
       {!active && <p className="muted-text">Start shares microphone audio with Google.</p>}
@@ -100,13 +106,11 @@ function PrimaryWindow() {
 
   return <main className="cockpit">
     <header className="topbar">
-      <div className="identity"><span className="identity-icon"><AudioLines size={19} aria-hidden="true"/></span>
-        <div><span className="product">JARVIS</span><h1>Command Center</h1></div>
-      </div>
+      <div className="identity"><span className="product">JARVIS</span><h1>Command Center</h1></div>
       <nav aria-label="Cockpit controls">
         {appearanceControl}
-        <button className="action" ref={modeControl} onClick={switchMode}><Minimize2 size={15} aria-hidden="true"/>Floating Companion</button>
-        <button className="icon-control" aria-label="Live Context" title="Live Context" aria-expanded={showContext} aria-controls="live-context" onClick={() => setShowContext(!showContext)}><PanelRight size={18}/></button>
+        <button className="icon-control" ref={modeControl} onClick={switchMode} aria-label="Floating Companion" title="Floating Companion"><Minimize2 size={16} aria-hidden="true"/></button>
+        <button className="icon-control" ref={contextControl} aria-label="Live Context" title="Live Context" aria-expanded={showContext} aria-controls="live-context" onClick={() => setShowContext(!showContext)}><PanelRight size={17}/></button>
         <button className="icon-control" aria-label="Settings" title="Settings" onClick={() => void bridge?.openSettings().catch(windowError)}><Settings2 size={18}/></button>
       </nav>
     </header>
@@ -116,12 +120,13 @@ function PrimaryWindow() {
         {orb}
         <div className="stage-controls">
           {statusLabel}
-          {controls}
-          {!active && <p className="muted-text consent">Start opens the microphone and sends audio to Google Gemini.{status?.id ? ' Reconnecting starts a new conversation.' : ''}</p>}
         </div>
       </section>
       <aside id="live-context" className="context" hidden={!showContext} aria-label="Live Context">
-        <div className="context-header"><h2>Live Context</h2><button className="icon-control" title="Close Live Context" aria-label="Close Live Context" onClick={() => setShowContext(false)}><PanelRight size={16}/></button></div>
+        <div className="context-header"><h2>Live Context</h2><button className="icon-control" title="Close Live Context" aria-label="Close Live Context" onClick={() => {
+          setShowContext(false);
+          contextControl.current?.focus();
+        }}><PanelRight size={16}/></button></div>
         <section className="context-card">
           <h3><Radio size={14} aria-hidden="true"/>Session</h3>
           <dl>
@@ -158,6 +163,11 @@ function PrimaryWindow() {
         </details>}
       </aside>
     </div>
+    <footer className="command-controls">
+      {controls}
+      {!active && <p className="muted-text consent">Start shares microphone audio with Google Gemini.{status?.id ? ' Reconnecting starts a new conversation.' : ''}</p>}
+      {motionControl}
+    </footer>
     {overflow}
   </main>;
 }

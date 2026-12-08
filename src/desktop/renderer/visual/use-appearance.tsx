@@ -8,7 +8,8 @@ interface OrbInput {
   compact: boolean;
   visible: boolean;
   reset: number;
-  level: number;
+  level: () => number;
+  reduced: boolean;
 }
 
 // React owns the slot in each layout. The visual engine owns its canvas, so
@@ -30,7 +31,8 @@ export function useAppearance(input: OrbInput) {
       state: latest.current.state,
       compact: latest.current.compact,
       visible: latest.current.visible,
-      level: () => latest.current.level,
+      level: () => latest.current.level(),
+      reduced: latest.current.reduced,
       quality: 'auto', rings: true, wave: true,
     }), true);
     engine.current = visual;
@@ -42,12 +44,12 @@ export function useAppearance(input: OrbInput) {
 
   useLayoutEffect(() => {
     engine.current?.clear();
-  }, [input.reset, input.visible]);
+  }, [input.reset, input.visible, input.reduced]);
   useLayoutEffect(() => {
     engine.current?.redraw();
-  }, [input.state, input.compact, input.visible, input.reset]);
+  }, [input.state, input.compact, input.visible, input.reset, input.reduced]);
   return <div ref={attach} className="orb" data-appearance={input.appearance}
-    data-state={input.state} data-signal={input.level} aria-hidden="true"/>;
+    data-state={input.state} aria-hidden="true"/>;
 }
 
 export function AppearanceSelect({ value, onChange }: {

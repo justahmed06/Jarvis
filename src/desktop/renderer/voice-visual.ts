@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DesktopSessionStatus } from '../session-status.cjs';
 
 export function voiceState(provider: DesktopSessionStatus['provider'] | undefined, sessionId: number,
@@ -14,24 +14,40 @@ export function voiceState(provider: DesktopSessionStatus['provider'] | undefine
   return sessionId ? 'disconnected' : 'idle';
 }
 
-const quiet = { speaking: false, level: 0 };
+const motionQuery = '(prefers-reduced-motion: reduce)';
 
-export function useVoiceVisual(connected: boolean, sample: (measure: boolean) => { speaking: boolean; level: number }) {
-  const [visual, setVisual] = useState(quiet);
+export function useVisualMotion() {
+  const [systemReduced, setSystemReduced] = useState(() => matchMedia(motionQuery).matches);
+  const [motionEnabled, setMotionEnabled] = useState(false);
   useEffect(() => {
-    if (!connected) { setVisual(quiet); return; }
-    const motion = matchMedia('(prefers-reduced-motion: reduce)');
+    const media = matchMedia(motionQuery);
+    const changed = () => {
+      setSystemReduced(media.matches);
+      setMotionEnabled(false);
+    };
+    media.addEventListener('change', changed);
+    return () => media.removeEventListener('change', changed);
+  }, []);
+  return { systemReduced, reduced: systemReduced && !motionEnabled,
+    toggle: () => setMotionEnabled(enabled => !enabled) };
+}
+
+export function useVoiceVisual(connected: boolean, reduced: boolean, sample: (measure: boolean) => { speaking: boolean; level: number }) {
+  const [speaking, setSpeaking] = useState(false);
+  const level = useRef(0);
+  useEffect(() => {
+    function quiet() { level.current = 0; setSpeaking(false); }
+    if (!connected) { quiet(); return; }
     let timer: ReturnType<typeof setInterval> | undefined;
     function frame() {
-      const next = sample(!motion.matches);
-      const level = Math.round(next.level * 24) / 24;
-      setVisual(previous => previous.speaking === next.speaking && previous.level === level
-        ? previous : { speaking: next.speaking, level });
+      const next = sample(!reduced);
+      level.current = next.level;
+      setSpeaking(next.speaking);
     }
     function update() {
       clearInterval(timer);
       if (document.hidden) {
-        setVisual(quiet);
+        quiet();
       } else {
         frame();
         timer = setInterval(frame, 40);
@@ -39,12 +55,10 @@ export function useVoiceVisual(connected: boolean, sample: (measure: boolean) =>
     }
     update();
     document.addEventListener('visibilitychange', update);
-    motion.addEventListener('change', update);
     return () => {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', update);
-      motion.removeEventListener('change', update);
     };
-  }, [connected, sample]);
-  return visual;
+  }, [connected, reduced, sample]);
+  return { level, speaking };
 }

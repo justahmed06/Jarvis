@@ -12,7 +12,7 @@ let compact = false, context = false, epoch = 0;
 let nativeVisible = true;
 const visual = document.querySelector('.visual');
 const read = () => ({
-  state: $('state').value, quality: $('quality').value, reduced: $('motion').value === 'reduced',
+  state: $('state').value, quality: $('quality').value, reduced: $('motion').value === 'reduced' ? true : undefined,
   visible: nativeVisible, compact: compact || context, rings: $('rings').checked, wave: $('wave').checked, level: () => fixture.level()
 });
 function baseline() {
