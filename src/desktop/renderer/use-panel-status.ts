@@ -19,7 +19,7 @@ export function usePanelStatus(bridge: JarvisDesktop | undefined, open: boolean,
 
   useEffect(() => {
     const devices = navigator.mediaDevices;
-    if (!devices || (!open && !micReady)) return;
+    if (!devices || !open || !micReady) return;
     let pending = true;
     let request = 0;
     async function refresh() {

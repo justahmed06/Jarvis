@@ -82,6 +82,7 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
           if (mode === 'companion') await js('jarvisDesktop.setCompanionExpanded(false)');
           if (panel) await js('jarvisDesktop.openSettings()');
           const host = findHost(mode === 'command' ? 'Jarvis Command Center' : 'Jarvis Companion');
+          if (process.env.JARVIS_BENCHMARK_FOREGROUND === '1') host.setAlwaysOnTop(true, 'screen-saver');
           if (host.isMinimized()) host.restore();
           if (!host.isVisible()) host.showInactive();
           host.moveTop();
@@ -130,8 +131,11 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
       }
     }
     await switchMode('command');
-    console.log('BENCHMARK_AUDIO', JSON.stringify(await js(`Object.fromEntries(
-      [...document.querySelectorAll('.diagnostics dt')].map(dt => [dt.textContent,dt.nextElementSibling.textContent]))`)));
+    const audio = await js(`Object.fromEntries(
+      [...document.querySelectorAll('.diagnostics dt')].map(dt => [dt.textContent,dt.nextElementSibling.textContent]))`);
+    const audioReport = (process.env.JARVIS_APPEARANCE_REPORT ?? 'benchmark.ndjson').replace(/\.ndjson$/, '') + '-audio.ndjson';
+    appendFileSync(path.join(out, audioReport), JSON.stringify({ round, ...audio }) + '\n');
+    console.log('BENCHMARK_AUDIO', JSON.stringify(audio));
     assert.equal(fixture.connects, 1);
     clearInterval(feed);
     await click('Stop');

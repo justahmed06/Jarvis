@@ -42,7 +42,7 @@ For a comparison with `76d29d4` or `7c5c1fc`, build that source in a separate ch
 
 ## Reproduce Windows performance
 
-Build the production desktop app and run the same synthetic workload three times. Each round measures the production canvas in both presentations for each appearance. Keep the host display awake and avoid covering or manually interacting with the benchmark window. Use `JARVIS_BENCHMARK_PANEL=1` to add matched Aura samples with the Control Panel open. Use `JARVIS_SMOKE_BUILD` to point to an isolated baseline build directory containing `desktop-main` and `desktop-renderer`.
+Build the production desktop app and run the same synthetic workload three times. Each round measures the production canvas in both presentations for each appearance. Keep the host display awake and avoid covering or manually interacting with the benchmark window. Use `JARVIS_BENCHMARK_PANEL=1` to add matched Aura samples with the Control Panel open. Set `JARVIS_BENCHMARK_FOREGROUND=1` on both builds to keep their benchmark windows above other desktop windows. Use `JARVIS_SMOKE_BUILD` to point to an isolated baseline build directory containing `desktop-main` and `desktop-renderer`.
 
 ```powershell
 npm.cmd run build:desktop

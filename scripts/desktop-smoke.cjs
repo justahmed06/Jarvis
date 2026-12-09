@@ -371,8 +371,14 @@ async function smokeContinuity(window, contents, checkPermission) {
     window.fixtureStarts = 0;
     window.fixtureEnds = 0;
     window.fixtureStops = 0;
+    window.fixtureEnumerations = 0;
     window.fixtureTimeline = [];
     const devices = navigator.mediaDevices;
+    const enumerate = devices.enumerateDevices.bind(devices);
+    devices.enumerateDevices = () => {
+      window.fixtureEnumerations++;
+      return enumerate();
+    };
     const originalCapture = devices.getUserMedia.bind(devices);
     devices.getUserMedia = async constraints => {
       const stream = await originalCapture(constraints);
@@ -496,6 +502,7 @@ async function smokeContinuity(window, contents, checkPermission) {
   await contents.executeJavaScript(`document.querySelector('[aria-label="Always on top"]').click()`);
   await until(() => companion.isAlwaysOnTop(), 'Companion can be pinned');
   await until(() => contents.executeJavaScript("!document.querySelector('#companion-details').hidden && document.querySelector('.companion-caption .caption-text').textContent === 'Fixture reply continues.'"), 'expanded companion keeps progressive captions');
+  assert.equal(await contents.executeJavaScript('window.fixtureEnumerations'), 0, 'voice without the panel does not enumerate media devices');
   const panel = await open();
   assert.equal(await open(), panel, 'reopening settings should focus the existing window');
   assert.equal(panel.getTitle(), 'Jarvis Control Panel');
@@ -517,6 +524,7 @@ async function smokeContinuity(window, contents, checkPermission) {
   ), 'settings clears error after accepted snapshot');
   await until(() => pc.executeJavaScript('jarvisSettings.getPanelStatus().then(status => !!status.diagnostic)'),
     'settings receives bounded audio diagnostics');
+  await until(() => contents.executeJavaScript('window.fixtureEnumerations > 0'), 'opening the panel in a consented session discovers inputs');
   assert.equal(await pc.executeJavaScript("jarvisSettings.savePreferences({ key: 'unexpected' }).then(() => false, () => true)"), true);
   assert.equal(await contents.executeJavaScript("jarvisDesktop.saveAppearance('invalid').then(() => false, () => true)"), true);
   await Promise.all([
