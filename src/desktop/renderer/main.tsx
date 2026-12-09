@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChevronDown, GripHorizontal, Maximize2, Mic, MicOff, Minimize2, PanelRight, Pin, Radio, Settings2, Square, VolumeX, X } from 'lucide-react';
 import { useVoiceController } from './use-voice-controller.js';
 import { voiceState, useVoiceVisual, useVisualMotion } from './voice-visual.js';
 import { ControlPanel } from './settings.js';
 import { AppearanceSelect, useAppearance } from './visual/use-appearance.js';
-import type { Appearance } from './visual/types.js';
+import { usePanelStatus } from './use-panel-status.js';
+import { DiagnosticReadout } from './diagnostics.js';
 import './shell.css';
 
 const stateLabels = {
@@ -16,9 +17,13 @@ const stateLabels = {
 function PrimaryWindow() {
   const voice = useVoiceController();
   const { bridge, setPresentation, setCompanionExpanded, snapshot, status, problem, setProblem, caption, processing, current, starting,
-    micReady, diagnostics, start, stop, toggleMute, interrupt } = voice;
+    micReady, diagnostics, start, stop, toggleMute, interrupt, missingMicrophone, useDefaultMicrophone } = voice;
   const [showContext, setShowContext] = useState(false);
-  const [appearance, setAppearance] = useState<Appearance>('aura');
+  const preferences = snapshot?.preferences;
+  const appearance = preferences?.appearance ?? 'aura';
+  const quality = preferences?.quality ?? 'auto';
+  const motionPreference = preferences?.motion ?? 'system';
+  const captions = preferences?.captions ?? true;
   const compact = snapshot?.mode === 'companion';
   const expanded = Boolean(snapshot?.expanded);
   const modeControl = useRef<HTMLButtonElement>(null);
@@ -35,17 +40,22 @@ function PrimaryWindow() {
   const sample = useCallback((measure: boolean) => current.current?.audio.visualFrame(measure)
     ?? { speaking: false, level: 0 }, [current]);
   const visible = snapshot?.visible ?? true;
-  const motion = useVisualMotion();
+  const motion = useVisualMotion(motionPreference);
   const visual = useVoiceVisual(connected && visible, motion.reduced, sample);
   const state = voiceState(status?.provider, status?.id ?? 0, starting, micReady, muted, processing, visual.speaking);
+  const reportVisual = usePanelStatus(bridge, Boolean(snapshot?.panelVisible), micReady, diagnostics);
+  useLayoutEffect(() => {
+    current.current?.audio.prepareForResize();
+  }, [appearance, expanded, quality, motion.reduced, current]);
   const orb = useAppearance({ appearance, state, compact, visible, reset: voice.visualRevision,
-    level: () => visual.level.current, reduced: motion.reduced });
-  const motionControl = motion.systemReduced && <button className="motion-control" onClick={motion.toggle}
-    aria-pressed={!motion.reduced} title="Override the Windows animation setting for this run">Animate visuals</button>;
+    level: () => visual.level.current, reduced: motion.reduced, quality, onStatus: reportVisual });
+  const preferenceError = () => setProblem('Could not save preferences.');
+  const motionControl = motion.systemReduced && <button className="motion-control"
+    onClick={() => void bridge?.saveMotion(motion.reduced ? 'enabled' : 'system').catch(preferenceError)}
+    aria-pressed={!motion.reduced} title="Use the Windows setting or enable animation">Animate visuals</button>;
   const appearanceControl = <AppearanceSelect value={appearance} onChange={next => {
     if (next === appearance) return;
-    current.current?.audio.prepareForResize();
-    setAppearance(next);
+    void bridge?.saveAppearance(next).catch(preferenceError);
   }}/>;
   const switchMode = () => void setPresentation(compact ? 'command' : 'companion').catch(windowError);
   const windowError = () => setProblem('Could not update the desktop window.');
@@ -69,6 +79,8 @@ function PrimaryWindow() {
   </div>;
   const captionText = <p className={caption ? 'caption-text' : 'muted-text'}>{caption || 'No captions received yet.'}</p>;
   const error = (problem || status?.message) && <p className="notice" role="alert">{problem || status?.message}</p>;
+  const microphoneRecovery = missingMicrophone && preferences?.microphone &&
+    <button className="action" onClick={() => void useDefaultMicrophone()}>Use Windows default</button>;
 
   const overflow = !!diagnostics?.overflowTurns && <p className="notice" role="status">Playback reached its queue limit and shortened a reply.</p>;
 
@@ -98,9 +110,10 @@ function PrimaryWindow() {
       {appearanceControl}
       {motionControl}
       {error}
+      {microphoneRecovery}
       {overflow}
       {!active && <p className="muted-text">Start shares microphone audio with Google.</p>}
-      <section className="companion-caption" aria-label="Reply captions"><h2>Reply captions</h2>{captionText}</section>
+      {captions && <section className="companion-caption" aria-label="Reply captions"><h2>Reply captions</h2>{captionText}</section>}
     </div>
   </main>;
 
@@ -117,6 +130,7 @@ function PrimaryWindow() {
     <div className="cockpit-content" data-context={showContext}>
       <section className="stage" aria-label="Live voice">
         {error}
+        {microphoneRecovery}
         {orb}
         <div className="stage-controls">
           {statusLabel}
@@ -137,9 +151,9 @@ function PrimaryWindow() {
             <div><dt>Session ID</dt><dd>{status?.id || '—'}</dd></div>
           </dl>
         </section>
-        <section className="context-card reply-card">
+        {captions && <section className="context-card reply-card">
           <h3>Reply captions</h3>{captionText}
-        </section>
+        </section>}
         <section className="context-card">
           <h3>Activity</h3>
           <dl>
@@ -150,16 +164,7 @@ function PrimaryWindow() {
         </section>
         {diagnostics && <details className="context-card diagnostics">
           <summary>Audio diagnostics</summary>
-          <dl>
-            <div><dt>Playback latency estimate</dt><dd>{diagnostics.playbackLatencyMs === undefined ? 'Pending' : diagnostics.playbackLatencyMs + ' ms'}</dd></div>
-            <div><dt>Queued / peak audio</dt><dd>{diagnostics.queuedMs} / {diagnostics.peakQueuedMs} ms</dd></div>
-            <div><dt>Peak reserved buffer</dt><dd>{Math.ceil(diagnostics.peakReservedBytes / 1024)} KiB</dd></div>
-            <div><dt>Underruns / longest</dt><dd>{diagnostics.underruns} / {diagnostics.longestGapMs} ms</dd></div>
-            <div><dt>Queued / late underruns</dt><dd>{diagnostics.queuedUnderruns} / {diagnostics.lateAudioUnderruns}</dd></div>
-            <div><dt>Manual interruptions</dt><dd>{diagnostics.manualInterruptions}</dd></div>
-            <div><dt>Overflowed turns</dt><dd>{diagnostics.overflowTurns}</dd></div>
-            <div><dt>Dropped playback / mic</dt><dd>{diagnostics.droppedChunks} / {diagnostics.droppedMicFrames}</dd></div>
-          </dl>
+          <DiagnosticReadout diagnostics={diagnostics}/>
         </details>}
       </aside>
     </div>

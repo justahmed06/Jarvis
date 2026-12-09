@@ -61,7 +61,7 @@ export function paint2d(ctx: CanvasRenderingContext2D, variant: Appearance, f: V
   ctx.setTransform(canvas.width / 360, 0, 0, canvas.height / 360, canvas.width / 2, canvas.height / 2);
   ctx.clearRect(-180, -180, 360, 360);
   ctx.globalAlpha = f.light;
-  if (variant === 'phantom') {
+  if (variant === 'phantom' || variant === 'eclipse') {
     const radius = 120 + 2 * Math.sin(f.phase * .5);
     const gradient = ctx.createRadialGradient(40, -32, 4, 0, 0, radius);
     gradient.addColorStop(0, '#091c36');
@@ -76,6 +76,11 @@ export function paint2d(ctx: CanvasRenderingContext2D, variant: Appearance, f: V
     ctx.clip();
     for (let i = 0; i < 2; i++) {
       const drift = 24 * Math.sin(f.phase * .55 + i) + f.energy * 17;
+      // Eclipse uses Phantom's original preview geometry at rest. Distinct
+      // control point motion gives the two clipped ribbons depth in motion.
+      const flow = variant === 'eclipse'
+        ? Math.sin(f.phase * (.72 + i * .18)) * (14 + f.scan * 5) + f.energy * (i === 0 ? -18 : 18)
+        : 0;
       const g = ctx.createLinearGradient(-100, 75, 110, -40);
       g.addColorStop(0, '#424778');
       g.addColorStop(.45, '#0d2851');
@@ -83,8 +88,8 @@ export function paint2d(ctx: CanvasRenderingContext2D, variant: Appearance, f: V
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.moveTo(-130, 46 + i * 36);
-      ctx.bezierCurveTo(-14, 104 + drift, 90, -80 + drift, 124, -76 + i * 44);
-      ctx.bezierCurveTo(71, -34 + drift, 4, 119 + drift, -130, 52 + i * 36);
+      ctx.bezierCurveTo(-14, 104 + drift + flow, 90, -80 + drift - flow, 124, -76 + i * 44);
+      ctx.bezierCurveTo(71, -34 + drift - flow, 4, 119 + drift + flow, -130, 52 + i * 36);
       ctx.fill();
     }
     ctx.restore();

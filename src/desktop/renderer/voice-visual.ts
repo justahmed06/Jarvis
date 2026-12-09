@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DesktopSessionStatus } from '../session-status.cjs';
+import type { Preferences } from '../preference-types.js';
 
 export function voiceState(provider: DesktopSessionStatus['provider'] | undefined, sessionId: number,
   starting: boolean, micReady: boolean, muted: boolean, processing: boolean, speaking: boolean) {
@@ -16,20 +17,16 @@ export function voiceState(provider: DesktopSessionStatus['provider'] | undefine
 
 const motionQuery = '(prefers-reduced-motion: reduce)';
 
-export function useVisualMotion() {
+export function useVisualMotion(preference: Preferences['motion']) {
   const [systemReduced, setSystemReduced] = useState(() => matchMedia(motionQuery).matches);
-  const [motionEnabled, setMotionEnabled] = useState(false);
   useEffect(() => {
     const media = matchMedia(motionQuery);
-    const changed = () => {
-      setSystemReduced(media.matches);
-      setMotionEnabled(false);
-    };
+    const changed = () => setSystemReduced(media.matches);
     media.addEventListener('change', changed);
+    changed();
     return () => media.removeEventListener('change', changed);
   }, []);
-  return { systemReduced, reduced: systemReduced && !motionEnabled,
-    toggle: () => setMotionEnabled(enabled => !enabled) };
+  return { systemReduced, reduced: preference === 'reduced' || (preference === 'system' && systemReduced) };
 }
 
 export function useVoiceVisual(connected: boolean, reduced: boolean, sample: (measure: boolean) => { speaking: boolean; level: number }) {

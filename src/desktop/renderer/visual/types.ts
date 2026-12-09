@@ -1,6 +1,7 @@
 import type { voiceState } from '../voice-visual.js';
 
-export const appearances = ['stark', 'aura', 'phantom'] as const;
+import { appearances } from '../../preference-types.js';
+export { appearances };
 export type Appearance = typeof appearances[number];
 export type VisualState = ReturnType<typeof voiceState> | 'dormant';
 export interface VisualInput {

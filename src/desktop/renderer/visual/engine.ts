@@ -3,6 +3,7 @@ import { AdaptiveQuality } from './quality.js';
 import { ACTIVE_PERIOD, FramePacer, IDLE_PERIOD } from './pacing.js';
 import { auraProfiles, paintAura } from './aura.js';
 import type { Appearance, VisualInput, VisualState } from './types.js';
+import type { PanelStatus } from '../../preference-types.js';
 
 // The same engine can read a fixture or adapt the existing controller's visual state.
 const poses: Record<VisualState, readonly number[]> = {
@@ -10,7 +11,8 @@ const poses: Record<VisualState, readonly number[]> = {
   speaking: [1.3, 0, 0, 1], dormant: [0, 0, 0, .42],
   connecting: [1, .2, .65, .87], muted: [.35, 0, 0, .53], disconnected: [0, 0, 0, .42],
 };
-export function mountVisual(parent: HTMLElement, variant: Appearance, read: () => VisualInput, deferWebGL = false) {
+export function mountVisual(parent: HTMLElement, variant: Appearance, read: () => VisualInput, deferWebGL = false,
+  onStatus?: (status: NonNullable<PanelStatus['visual']>) => void) {
   let canvas: HTMLCanvasElement;
   let gl: ReturnType<typeof glassRenderer> | null = null;
   let ctx: CanvasRenderingContext2D | null;
@@ -37,6 +39,7 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
   let auraSignal = 0;
   let energy = 0, frames = 0, measuring = false;
   let intervals: number[] = [];
+  let visualStatus: PanelStatus['visual'];
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   function setup(useWebGL = !deferWebGL) {
     gl?.dispose();
@@ -66,6 +69,12 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
   }
   function stop() { clearTimeout(timer); clearTimeout(deadlineTimer); cancelAnimationFrame(raf); }
   function clear() { history.fill(0); energy = 0; auraSignal = 0; lastSample = -Infinity; }
+  function report(tier: number, motion: NonNullable<PanelStatus['visual']>['motion']) {
+    const backend = gl ? 'webgl' : ctx ? 'canvas' : 'unavailable';
+    if (visualStatus?.backend === backend && visualStatus.tier === tier && visualStatus.motion === motion) return;
+    visualStatus = { backend, tier, motion };
+    onStatus?.(visualStatus);
+  }
   function draw(now: number) {
     const s = read();
     if (document.hidden || s.visible === false) return;
@@ -141,6 +150,7 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
     canvas.dataset.qualityTier = String(tier);
     canvas.dataset.animate = String(!still && !dormant && Boolean(ctx || gl));
     canvas.dataset.motion = still ? 'reduced' : dormant ? 'dormant' : 'active';
+    if (onStatus) report(tier, still ? 'reduced' : dormant ? 'dormant' : 'active');
     parent.dataset.signal = String(level);
     frames++;
     const settling = dormant && pose.some((v, i) => Math.abs(v - target[i]) > .01);
@@ -167,6 +177,7 @@ export function mountVisual(parent: HTMLElement, variant: Appearance, read: () =
     canvas.dataset.animate = 'false';
     if (document.hidden || read().visible === false) {
       canvas.dataset.motion = 'hidden';
+      if (onStatus) report(visualStatus?.tier ?? 0, 'hidden');
       parent.dataset.signal = '0';
       return;
     }

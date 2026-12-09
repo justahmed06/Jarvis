@@ -51,17 +51,17 @@ export class WindowPresentation {
   }
 
   setExpanded(expanded: boolean) {
-    if (this.mode !== 'companion' || this.expanded === expanded) return;
+    if (this.expanded === expanded) return;
     const previous = this.companion.getBounds();
     const width = expanded ? 346 : 224;
     const height = expanded ? 300 : 88;
     this.expanded = expanded;
     this.place(this.companion, { x: previous.x, y: previous.y, width, height });
-    this.layout();
+    if (this.mode === 'companion') this.layout();
   }
 
   setPinned(pinned: boolean) {
-    if (this.mode !== 'companion' || this.pinned === pinned) return;
+    if (this.pinned === pinned) return;
     this.companion.setAlwaysOnTop(pinned);
     this.pinned = pinned;
   }

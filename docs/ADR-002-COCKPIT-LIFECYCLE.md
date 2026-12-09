@@ -4,7 +4,7 @@ The Command Center and Floating Companion use one document and mounted voice con
 
 Main owns the provider, session identity, deadline, presentation and a public snapshot of actual capture readiness. The primary renderer acquires the microphone after explicit Start and reports readiness for the current session. Muting disables transmission. Stop releases the device. A stale readiness report cannot grant microphone permission. Subscribers register before requesting the initial snapshot and ignore older revisions.
 
-Both windows use the in-memory partition, custom protocol, CSP, renderer sandbox and context isolation. Main authorizes a registered webContents, its top frame, exact URL and argument shape per operation. The Control Panel has a read-only preload. Only the primary receives PCM. Closing settings leaves the session running. Closing or losing the primary closes settings and ends the session. Display capture, popups, privileged actions and external navigation remain disabled.
+Both windows use an isolated Chromium partition, custom protocol, CSP, renderer sandbox and context isolation. Strike 3 persists the partition so Chromium can retain origin-scoped microphone identifiers across launches. The partition uses no HTTP cache. Main authorizes a registered webContents, its top frame, exact URL and argument shape per operation. The Control Panel can save validated preferences and read status. Only the primary receives PCM and can obtain microphone access during a consented session. Closing settings leaves the session running. Closing or losing the primary closes settings and ends the session. Display capture, popups, privileged actions and external navigation remain disabled.
 
 ## Audio continuity during resizing
 
@@ -18,13 +18,21 @@ The pre-merge Windows trace distinguished the original 225 ms stall, which playe
 
 ## Appearance and presentation
 
-The primary React view owns the appearance selection for the lifetime of that renderer. Aura is the default on launch. Stark, Aura and Phantom all read the same voice state and the same measured microphone or scheduled playback level. Appearance selection requires no IPC and stores no preferences.
+Electron main owns appearance and presentation preferences. Aura is the fresh-profile default. Stark, Aura, Phantom and Eclipse read the same voice states and measured microphone and scheduled playback levels.
 
-The selected appearance has one canvas and one frame scheduler. A presentation change reattaches the existing canvas to the destination layout inside the same renderer. An appearance change cancels pending draw callbacks and disposes the old drawing resources, including any WebGL context. Phantom shows Canvas while the selection and presentation settle, then switches to the approved membrane shader. Canvas remains available after a context failure. Stark keeps the segmented rings and shows recent measured amplitude around its speech trace. Aura retains the original Canvas contours and gradients.
+The selected appearance has one canvas and one frame scheduler. A presentation change reattaches the existing canvas to the destination layout inside the same renderer. An appearance change cancels pending draw callbacks and disposes the old drawing resources, including any WebGL context. Phantom shows Canvas while the selection and presentation settle, then switches to the approved membrane shader. Canvas remains available after a context failure. Stark keeps the segmented rings and shows recent measured amplitude around its speech trace. Aura retains the original Canvas contours and gradients. Eclipse uses the Canvas2D sphere and two clipped Bézier ribbons from Phantom's transient preview in the owner recording around 21.47–21.70 seconds. Eclipse retains the reference at phase zero and adds independent ribbon motion in the shared renderer.
 
 The shared scheduler targets 30 fps active and 10 fps idle. Native visibility and Chromium visibility suspend drawing. Reduced motion holds a static pose while accessible voice and caption state continues to update. The app honors the Windows preference initially and offers a per-run opt-in when Windows requests reduced motion. One decision controls both drawing and audio-level sampling. The audio pipeline exposes the latest unquantized level to the canvas through a ref so level updates do not require React layout updates. If display callbacks are delayed after a native move, a deadline timer can submit the next eligible frame. Backing resolution changes wait for size to settle, and sustained missed deadlines reduce resolution before reducing Phantom membrane detail.
 
 Before an appearance change the controller primes already buffered playback using the same limit as a native resize. This preserves the scheduler's normal horizon, interruption behavior and single capture stream. It does not grant additional microphone, display or desktop permissions.
+
+## Persistent Control Panel
+
+Main reads a versioned preferences file under Electron `userData` and applies valid saved fields over application and environment defaults. It serializes writes from both windows and publishes the resulting preferences after atomic replacement. Reset clears saved overrides. Save failures leave the previous settings active. Audio, captions, session identifiers, diagnostics and credentials are excluded from the file.
+
+Voice, personality and transcription settings are copied into each new Gemini session. A preferred microphone is requested using its exact Chromium device identifier during the next explicit Start or Reconnect. Device discovery uses the existing primary renderer and can show named inputs once Chromium grants access using the existing capture authorization. If that input is unavailable, the app asks the user to select another device or explicitly choose Windows default. Opening settings, resetting preferences and switching presentations leave the current capture stream connected.
+
+The voice renderer reports validated diagnostic fields when the Control Panel is visible. It uses existing audio diagnostic events and renderer state changes. The settings window cannot start or stop a session, publish PCM or request capture.
 
 ## Windows acceptance gate
 

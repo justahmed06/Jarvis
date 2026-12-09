@@ -1,3 +1,5 @@
+import type { PanelStatus, Preferences } from './preference-types.js';
+
 export interface DesktopSessionStatus {
   provider: 'disconnected' | 'connecting' | 'live' | 'error';
   model: string;
@@ -26,12 +28,20 @@ export interface CockpitSnapshot {
   visible: boolean;
   voice: DesktopSessionStatus;
   micReady: boolean;
+  preferences: Preferences;
+  preferenceWarning: boolean;
+  panelVisible: boolean;
+  transcribing: boolean;
 }
 export interface CockpitReader {
   getCockpit(): Promise<CockpitSnapshot>;
   onCockpit(listener: (snapshot: CockpitSnapshot) => void): () => void;
 }
 export interface JarvisDesktop extends CockpitReader {
+  saveAppearance(appearance: Preferences['appearance']): Promise<void>;
+  saveMotion(motion: Preferences['motion']): Promise<void>;
+  useDefaultMicrophone(): Promise<void>;
+  reportPanelStatus(status: PanelStatus): Promise<void>;
   setPresentation(mode: Presentation): Promise<void>;
   openSettings(): Promise<void>;
   setCompanionExpanded(expanded: boolean): Promise<void>;
@@ -47,9 +57,16 @@ export interface JarvisDesktop extends CockpitReader {
   onVoiceEvent(listener: (event: VoiceEvent) => void): () => void;
 }
 
+export interface JarvisSettings extends CockpitReader {
+  savePreferences(patch: Partial<Preferences>): Promise<void>;
+  resetPreferences(): Promise<void>;
+  getPanelStatus(): Promise<PanelStatus>;
+  onPanelStatus(listener: (status: PanelStatus) => void): () => void;
+}
+
 declare global {
   interface Window {
-    jarvisSettings?: CockpitReader;
+    jarvisSettings?: JarvisSettings;
     jarvisDesktop?: JarvisDesktop;
   }
 }

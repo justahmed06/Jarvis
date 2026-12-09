@@ -10,6 +10,7 @@ const MAX_OUTPUT_BYTES = 96_000;
 
 type Transport = Pick<Session, 'sendRealtimeInput' | 'close'>;
 type Connect = (key: string, params: LiveConnectParameters) => Promise<Transport>;
+type SessionOptions = Pick<LiveConfig, 'voice' | 'personality' | 'captions'>;
 type Run = {
   session?: Transport;
   setup: boolean;
@@ -20,6 +21,7 @@ type Run = {
   processing: boolean;
   inputBudget: number;
   lastInput: number;
+  options: SessionOptions;
 };
 
 const connectGemini: Connect = (apiKey, params) => new GoogleGenAI({
@@ -45,22 +47,23 @@ export class LiveVoiceSession {
 
   canCapture() { return this.status.provider === 'live' && !this.status.muted; }
 
-  start() {
+  start(options: SessionOptions = this.config) {
     if (this.run) return;
     if (!this.config.key || !this.config.model) {
       this.update({ provider: 'error', message: 'Set a Gemini API key and a valid GEMINI_LIVE_MODEL in the local configuration, then relaunch.' });
       return;
     }
-    if (!this.config.voice) {
+    if (!options.voice) {
       this.update({ provider: 'error', message: 'Choose Charon, Orus, Algieba, Kore, or Aoede in GEMINI_LIVE_VOICE, then relaunch.' });
       return;
     }
     const run: Run = {
       setup: false, discardTurn: false, responsePending: false, captionLength: 0, processing: false, inputBudget: 8, lastInput: performance.now(),
+      options: { ...options },
       timer: setTimeout(() => this.fail(run, 'Gemini did not acknowledge setup. Check the project key, model access, and network.'), SETUP_TIMEOUT_MS),
     };
     this.run = run;
-    this.update({ provider: 'connecting', id: this.status.id + 1, muted: false, turns: 0, interruptions: 0, message: undefined });
+    this.update({ provider: 'connecting', id: this.status.id + 1, voice: options.voice, muted: false, turns: 0, interruptions: 0, message: undefined });
     void this.open(run);
   }
 
@@ -70,9 +73,9 @@ export class LiveVoiceSession {
         model: this.config.model,
         config: {
           responseModalities: [Modality.AUDIO],
-          outputAudioTranscription: this.config.captions === false ? undefined : {},
-          systemInstruction: this.config.personality,
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.config.voice } } },
+          outputAudioTranscription: run.options.captions === false ? undefined : {},
+          systemInstruction: run.options.personality,
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: run.options.voice } } },
         },
         callbacks: {
           onmessage: (message) => this.receive(run, message),
@@ -127,7 +130,7 @@ export class LiveVoiceSession {
     if (!run.discardTurn) {
       const transcription = content.outputTranscription?.text;
       if (content.modelTurn || transcription) this.setProcessing(run, true);
-      if (this.config.captions !== false && typeof transcription === 'string') {
+      if (run.options.captions !== false && typeof transcription === 'string') {
         const text = transcription.slice(0, MAX_CAPTION_LENGTH - run.captionLength);
         if (text) {
           run.captionLength += text.length;

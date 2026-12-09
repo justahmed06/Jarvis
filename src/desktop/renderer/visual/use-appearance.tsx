@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { mountVisual } from './engine.js';
 import { appearances, type Appearance, type VisualState } from './types.js';
+import type { PanelStatus, Preferences } from '../../preference-types.js';
 
 interface OrbInput {
   appearance: Appearance;
@@ -10,6 +11,8 @@ interface OrbInput {
   reset: number;
   level: () => number;
   reduced: boolean;
+  quality: Preferences['quality'];
+  onStatus: (status: NonNullable<PanelStatus['visual']>) => void;
 }
 
 // React owns the slot in each layout. The visual engine owns its canvas, so
@@ -33,8 +36,8 @@ export function useAppearance(input: OrbInput) {
       visible: latest.current.visible,
       level: () => latest.current.level(),
       reduced: latest.current.reduced,
-      quality: 'auto', rings: true, wave: true,
-    }), true);
+      quality: latest.current.quality, rings: true, wave: true,
+    }), true, status => latest.current.onStatus(status));
     engine.current = visual;
     return () => {
       engine.current = null;
@@ -47,7 +50,7 @@ export function useAppearance(input: OrbInput) {
   }, [input.reset, input.visible, input.reduced]);
   useLayoutEffect(() => {
     engine.current?.redraw();
-  }, [input.state, input.compact, input.visible, input.reset, input.reduced]);
+  }, [input.state, input.compact, input.visible, input.reset, input.reduced, input.quality]);
   return <div ref={attach} className="orb" data-appearance={input.appearance}
     data-state={input.state} aria-hidden="true"/>;
 }
