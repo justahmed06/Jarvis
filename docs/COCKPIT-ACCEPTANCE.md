@@ -75,7 +75,11 @@ The first baseline launch took 4,341 ms. Subsequent baseline launches took 382 m
 
 ## EliteBook acceptance
 
-Minor barge-in latency remains a known issue for future audio refinement. Preserve the separate synthetic and physical microphone results when reporting acceptance.
+**Strike 3 physical acceptance passed.** The Product Owner confirmed all six physical checks for PR #7. The owner report supplied no diagnostic counters.
+
+Minor barge-in latency remains a known issue for future audio refinement. Forced-stall synthetic microphone drops vary across runs. The scripted Gemini run recorded one 62 ms late-audio underrun and zero playback drops. Five active benchmark samples for other appearances exceeded the 40 ms target, peaking at 41.5 ms. The active Control Panel also had a higher median working set than the baseline.
+
+To repeat physical acceptance on the EliteBook:
 
 1. Run `npm.cmd ci` and `npm.cmd run desktop` from the PR branch on Windows. If needed, set `$env:JARVIS_DESKTOP_ENV_FILE = 'D:\Jarvis\.env'` before launching. Open the Control Panel and verify Windows shows no microphone use before **Start voice**. Try all four appearances in both windows using Tab and arrow keys. Drag the Companion by the custom surface and check expand, restore, close and pinning.
 2. Start voice with your headset. Select it in the Control Panel once Windows exposes the named inputs. Ask Jarvis to remember “cedar,” then count to twelve. Verify **Listening**, **Processing** when the provider reports it, and **Speaking** during audio. Switch appearances and presentations mid-reply. Verify the complete count, progressive captions, the same session ID and correct recall. Check Eclipse's two recognizable ribbons and their response to actual speech in both sizes.

@@ -55,27 +55,67 @@ export function personalityInstruction(preferences: Preferences): string {
 
 export class PreferenceStore {
   private overrides: Partial<Preferences> = {};
+  private lastKnownGood?: Partial<Preferences>;
+  private readonly backup: string;
   private pending = Promise.resolve();
   warning = false;
 
-  constructor(private readonly file: string, private readonly defaults: Preferences) {}
+  constructor(private readonly file: string, private readonly defaults: Preferences) {
+    this.backup = file + '.bak';
+  }
 
   get current(): Preferences { return { ...this.defaults, ...this.overrides }; }
 
   async load() {
     this.overrides = {};
+    this.lastKnownGood = undefined;
     this.warning = false;
+    let primaryMissing = false;
     try {
       const { preferences } = fileSchema.parse(JSON.parse(await readFile(this.file, 'utf8')));
-      if (typeof preferences !== 'object' || preferences === null || Array.isArray(preferences)) throw new Error();
-      // Retain valid fields when a single saved setting cannot be read.
-      for (const [key, value] of Object.entries(preferences)) {
-        const field = preferencePatch.safeParse({ [key]: value });
-        if (field.success) Object.assign(this.overrides, field.data);
-        else this.warning = true;
+      const parsed = preferencePatch.safeParse(preferences);
+      if (parsed.success) {
+        this.overrides = this.lastKnownGood = parsed.data;
+        try { await this.readBackup(); }
+        catch {
+          try { await this.write(this.backup, parsed.data); }
+          catch { this.warning = true; }
+        }
+        return;
       }
+      // Retain valid fields as a fallback if there is no usable backup.
+      if (typeof preferences === 'object' && preferences !== null && !Array.isArray(preferences)) {
+        for (const [key, value] of Object.entries(preferences)) {
+          const field = preferencePatch.safeParse({ [key]: value });
+          if (field.success) Object.assign(this.overrides, field.data);
+        }
+      }
+      this.warning = true;
     } catch (error) {
-      this.warning = (error as NodeJS.ErrnoException).code !== 'ENOENT';
+      primaryMissing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+      this.warning = !primaryMissing;
+    }
+    try {
+      this.overrides = this.lastKnownGood = await this.readBackup();
+      this.warning = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.warning = true;
+    }
+  }
+
+  private async readBackup() {
+    const { preferences } = fileSchema.parse(JSON.parse(await readFile(this.backup, 'utf8')));
+    return preferencePatch.parse(preferences);
+  }
+
+  private async write(file: string, preferences: Partial<Preferences>) {
+    const temporary = file + '.' + randomUUID() + '.tmp';
+    try {
+      await writeFile(temporary, JSON.stringify({ version: 1, preferences }) + '\n', { flag: 'wx', mode: 0o600, flush: true });
+      await rename(temporary, file);
+    } catch (error) {
+      await unlink(temporary).catch(() => {});
+      throw error;
     }
   }
 
@@ -83,15 +123,14 @@ export class PreferenceStore {
     const operation = this.pending.then(async () => {
       const preferences = patch === null ? {} : { ...this.overrides, ...patch };
       if (patch !== null && !this.warning && JSON.stringify(preferences) === JSON.stringify(this.overrides)) return;
-      const temporary = this.file + '.' + randomUUID() + '.tmp';
       try {
-        await writeFile(temporary, JSON.stringify({ version: 1, preferences }) + '\n', { flag: 'wx', mode: 0o600 });
-        await rename(temporary, this.file);
+        // Keep the preceding validated snapshot before committing the new primary.
+        await this.write(this.backup, this.lastKnownGood ?? {});
+        await this.write(this.file, preferences);
       } catch {
-        await unlink(temporary).catch(() => {});
         throw new Error('Could not save preferences.');
       }
-      this.overrides = preferences;
+      this.overrides = this.lastKnownGood = preferences;
       this.warning = false;
     });
     this.pending = operation.catch(() => {});

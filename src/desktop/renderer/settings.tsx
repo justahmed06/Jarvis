@@ -69,7 +69,7 @@ export function ControlPanel() {
       <p className="muted-text">Voice, appearance and Companion settings</p>
     </header>
     {unavailable && <p role="alert">Session status unavailable.</p>}
-    {snapshot?.preferenceWarning && <p role="alert">Some saved preferences could not be read. Jarvis is using defaults for those settings.</p>}
+    {snapshot?.preferenceWarning && <p role="alert">Jarvis encountered a problem reading or backing up preferences. Review the settings shown before continuing.</p>}
     {preferences && snapshot && <>
       <div className="settings-feedback">
         {saveError ? <p role="alert">{saveError}</p> : <p role="status">{saving ? 'Saving…' : ''}</p>}

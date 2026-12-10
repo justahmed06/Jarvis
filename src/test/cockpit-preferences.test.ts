@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -58,8 +58,55 @@ describe('Cockpit preferences', () => {
 
   it('preserves acknowledged state when the atomic replacement fails', async () => {
     const { file, store } = await fixture();
+    await store.save({ appearance: 'phantom' });
+    await rename(file, file + '.before-test');
     await mkdir(file);
     await expect(store.save({ appearance: 'eclipse' })).rejects.toThrow('Could not save preferences');
+    expect(store.current.appearance).toBe('phantom');
+    const reopened = new PreferenceStore(file, defaults);
+    await reopened.load();
+    expect(reopened.warning).toBe(true);
+    expect(reopened.current.appearance).toBe('phantom');
+    expect((await readdir(path.dirname(file))).some(name => name.endsWith('.tmp'))).toBe(false);
+  });
+
+  it('rejects a save when the backup cannot be replaced and leaves the primary intact', async () => {
+    const { file, store } = await fixture();
+    await store.save({ appearance: 'phantom' });
+    const primary = await readFile(file, 'utf8');
+    await rename(file + '.bak', file + '.bak.before-test');
+    await mkdir(file + '.bak');
+    await expect(store.save({ appearance: 'eclipse' })).rejects.toThrow('Could not save preferences');
+    expect(store.current.appearance).toBe('phantom');
+    expect(await readFile(file, 'utf8')).toBe(primary);
+    await rename(file + '.bak', file + '.blocked');
+    await store.save({ appearance: 'stark' });
+    expect(store.current.appearance).toBe('stark');
+  });
+
+  it.each(['malformed JSON', 'invalid fields', 'missing primary'])('recovers the preceding validated backup after %s', async condition => {
+    const { file, store } = await fixture();
+    await writeFile(file, JSON.stringify({ version: 1, preferences: { appearance: 'phantom' } }));
+    await store.load();
+    expect(await readFile(file + '.bak', 'utf8')).toBe(await readFile(file, 'utf8') + '\n');
+    await store.save({ appearance: 'eclipse' });
+    if (condition === 'missing primary') await rename(file, file + '.before-test');
+    else await writeFile(file, condition === 'malformed JSON' ? '{incomplete' : '{"version":1,"preferences":{"appearance":"eclipse","voice":"invalid"}}');
+    const reopened = new PreferenceStore(file, defaults);
+    await reopened.load();
+    expect(reopened.warning).toBe(true);
+    expect(reopened.current).toEqual({ ...defaults, appearance: 'phantom' });
+    await reopened.save({ motion: 'reduced' });
+    expect(reopened.warning).toBe(false);
+    expect(JSON.parse(await readFile(file, 'utf8')).preferences).toEqual({ appearance: 'phantom', motion: 'reduced' });
+  });
+
+  it('uses defaults when neither copy is valid', async () => {
+    const { file, store } = await fixture();
+    await writeFile(file, '{incomplete');
+    await writeFile(file + '.bak', '{"version":2,"preferences":{"appearance":"eclipse"}}');
+    await store.load();
+    expect(store.warning).toBe(true);
     expect(store.current).toEqual(defaults);
   });
 
