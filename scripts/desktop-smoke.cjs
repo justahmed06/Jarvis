@@ -772,6 +772,9 @@ async function smokeContinuity(window, contents, checkPermission) {
   assert.equal(await contents.executeJavaScript('window.fixtureStreams.length'), 1);
   await click('Use Windows default');
   await until(async () => (await snapshot()).preferences.microphone === null, 'explicit recovery selects default without capture');
+  await until(() => contents.executeJavaScript(
+    "[...document.querySelectorAll('button')].every(button => button.textContent.trim() !== 'Use Windows default')",
+  ), 'renderer applied the saved default microphone before reconnecting');
   assert.equal(await contents.executeJavaScript('window.fixtureStreams.length'), 1);
   await click('Reconnect');
   await until(async () => (await snapshot()).micReady, 'fresh session ready');
