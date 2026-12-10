@@ -77,6 +77,12 @@ The first baseline launch took 4,341 ms. Subsequent baseline launches took 382 m
 
 **Strike 3 physical acceptance passed.** The Product Owner confirmed all six physical checks for PR #7. The owner report supplied no diagnostic counters.
 
+## Preferences hotfix regression
+
+On the Strike 3 merge, the new tests reproduced a stale store silently replacing another store's save, the first saved appearance falling back to Aura after file corruption, and Reset restoring discarded instructions and an old microphone when the primary was corrupt or missing. A settings patch with an explicitly undefined voice also passed validation. The hotfix covers stale and competing writers, recovery after corruption or missing files, repeated Reset, and failures during primary and backup replacement. The native smoke launches a second Jarvis process against the same isolated profile during an active synthetic call and checks that the original renderer, capture stream and provider session survive.
+
+## Repeat physical acceptance
+
 Minor barge-in latency remains a known issue for future audio refinement. Forced-stall synthetic microphone drops vary across runs. The scripted Gemini run recorded one 62 ms late-audio underrun and zero playback drops. Five active benchmark samples for other appearances exceeded the 40 ms target, peaking at 41.5 ms. The active Control Panel also had a higher median working set than the baseline.
 
 To repeat physical acceptance on the EliteBook:
