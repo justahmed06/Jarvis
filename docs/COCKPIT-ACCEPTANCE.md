@@ -58,6 +58,8 @@ Remove-Item Env:JARVIS_APPEARANCE_BENCHMARK, Env:JARVIS_APPEARANCE_REPORT, Env:J
 
 The benchmark reports frame intervals and Electron process CPU, GPU and working set in `dist/appearance-evidence`. It keeps the synthetic provider ahead of the audio clock despite Windows timer drift. Set `JARVIS_SPIKE_SMOKE=integrated` for the instrumented 20-round-trip continuity comparison. Its worklet trace keeps the microphone loss observed during the forced stall separate from steady capture and native moves.
 
+For comparisons on an occluded test desktop, run both builds with `JARVIS_BENCHMARK_CONTROL_VISIBILITY=1`. The benchmark then holds the visual input visible and disables Chromium background throttling for the test view. Record this mode with the results. Use the separate native smoke test to verify actual minimize, restore and hidden rendering behavior.
+
 ## Earlier idle-only performance sample
 
 Three idle launches per build on the same Windows host, each with a fresh Electron profile. Startup was measured from loading the desktop main module to the first actionable voice view. CPU is the median of three run averages, each based on five samples 600 ms apart. Working set sums Electron process working sets and can count shared pages more than once. These short observational samples do not establish sustained or active-call performance.

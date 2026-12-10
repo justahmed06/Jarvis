@@ -29,6 +29,7 @@ live.LiveVoiceSession = class extends live.LiveVoiceSession {
 };
 
 const appearanceBenchmark = process.env.JARVIS_APPEARANCE_BENCHMARK;
+const benchmarkVisibility = appearanceBenchmark && process.env.JARVIS_BENCHMARK_CONTROL_VISIBILITY === '1';
 const audioTracePath = process.env.JARVIS_AUDIO_TRACE;
 const replayStallMs = Number(process.env.JARVIS_AUDIO_REPLAY_STALL_MS ?? 0);
 const replayThread = process.env.JARVIS_AUDIO_REPLAY_THREAD ?? 'renderer';
@@ -65,6 +66,9 @@ app.on('web-contents-created', (_event, contents) => {
   contents.send = (channel, ...args) => {
     if (observeInitialError && channel === 'cockpit:changed' && contents.getURL() === 'jarvis://desktop/index.html') return;
     if (observePanelError && channel === 'cockpit:changed' && contents.getURL() === 'jarvis://desktop/settings.html') return;
+    if (benchmarkVisibility && channel === 'cockpit:changed' && contents.getURL() === origin) {
+      return send(channel, { ...args[0], visible: true });
+    }
     return send(channel, ...args);
   };
 });
@@ -72,6 +76,9 @@ const registerIpc = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => registerIpc(channel, (event, ...args) => {
   if (channel === 'cockpit:get' && cockpitFixturePaths.delete(new URL(event.senderFrame.url).pathname)) {
     throw new Error('Synthetic initial cockpit fetch failure');
+  }
+  if (benchmarkVisibility && channel === 'cockpit:get' && event.senderFrame.url === origin) {
+    return { ...handler(event, ...args), visible: true };
   }
   if (audioTracePath && (channel === 'cockpit:presentation' || channel === 'voice:audio')) {
     mainMark('ipc-received', channel);
@@ -759,6 +766,7 @@ async function run() {
   if (!appearanceBenchmark) return smoke();
   await until(() => findHost('Jarvis Command Center')?.isVisible(), 'Command Center appeared');
   const contents = webContents.getAllWebContents().find(wc => wc.getURL() === origin);
+  if (benchmarkVisibility) contents.setBackgroundThrottling(false);
   await require('./desktop-appearance-benchmark.cjs').measure({
     contents, fixture, selectAppearance, until, findHost,
   });

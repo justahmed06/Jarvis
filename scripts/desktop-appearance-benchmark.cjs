@@ -117,6 +117,7 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
             return sum + (previous ? current.cpu.cumulativeCPUUsage - previous.cpu.cumulativeCPUUsage : 0);
           }, 0);
           const row = { round, appearance, mode, speaking, panel, seconds,
+            controlledVisibility: process.env.JARVIS_BENCHMARK_CONTROL_VISIBILITY === '1',
             fps: +(drawTimes.length * 1000 / (end - begin)).toFixed(2),
             p50: percentile(intervals, .5), p95: percentile(intervals, .95), p99: percentile(intervals, .99),
             cpuOneCore: +(cpu * 100000 / (end - begin)).toFixed(2),
