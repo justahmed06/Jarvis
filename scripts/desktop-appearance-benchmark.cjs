@@ -1,4 +1,4 @@
-const { app, powerSaveBlocker, screen } = require('electron');
+const { app, BrowserWindow, powerSaveBlocker, screen } = require('electron');
 const { appendFileSync, mkdirSync } = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -29,11 +29,13 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
         const draw = prototype[method];
         prototype[method] = function(...args) { recordDraw(this.canvas); return draw.apply(this,args); };
       }
-      const match = window.matchMedia.bind(window);
-      const motion = new EventTarget(); motion.matches = false;
-      window.matchMedia = query => query === '(prefers-reduced-motion: reduce)' ? motion : match(query);
+      // Keep the test's native window visibility in the cockpit snapshot.
+      // On an occluded Windows test desktop Chromium can independently
+      // report its document hidden even when the test window is visible.
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      document.dispatchEvent(new Event('visibilitychange'));
       undefined;`);
-    const styles = ['stark', 'aura', 'phantom'];
+    const styles = await js("[...document.querySelector('.appearance-control select').options].map(option => option.value)");
     const select = async name => {
       await selectAppearance(contents, name);
       await until(() => js(`document.querySelector('.orb')?.dataset.appearance === '${name}'`), 'appearance applied');
@@ -72,14 +74,32 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
       }
       for (const mode of ['command', 'companion']) {
         await switchMode(mode);
-        for (let i = 0; i < 3; i++) {
-          const appearance = styles[(i + round - 1) % styles.length];
+        const cases = styles.map((_, index) => ({ appearance: styles[(index + round - 1) % styles.length], panel: false }));
+        if (process.env.JARVIS_BENCHMARK_PANEL === '1') cases.push({ appearance: 'aura', panel: true });
+        for (const { appearance, panel } of cases) {
           if (mode === 'companion') await js('jarvisDesktop.setCompanionExpanded(true)');
           await select(appearance);
           if (mode === 'companion') await js('jarvisDesktop.setCompanionExpanded(false)');
-          findHost(mode === 'command' ? 'Jarvis Command Center' : 'Jarvis Companion').moveTop();
+          if (panel) await js('jarvisDesktop.openSettings()');
+          const host = findHost(mode === 'command' ? 'Jarvis Command Center' : 'Jarvis Companion');
+          if (process.env.JARVIS_BENCHMARK_FOREGROUND === '1') host.setAlwaysOnTop(true, 'screen-saver');
+          if (host.isMinimized()) host.restore();
+          if (!host.isVisible()) host.showInactive();
+          host.moveTop();
           await sleep(3000);
-          await until(() => js(`document.querySelector('.orb').dataset.state === '${speaking ? 'speaking' : 'idle'}'`), 'expected voice state');
+          try {
+            await until(() => js(`
+              document.querySelector('.orb').dataset.state === '${speaking ? 'speaking' : 'idle'}' &&
+              document.querySelector('.orb canvas').dataset.animate === 'true'
+            `), 'expected visual voice state');
+          } catch (error) {
+            console.error('BENCHMARK_STATE', JSON.stringify(await js(`(async () => ({
+              state: document.querySelector('.orb').dataset.state,
+              motion: document.querySelector('.orb canvas').dataset.motion, hidden: document.hidden,
+              snapshot: await jarvisDesktop.getCockpit()
+            }))()`)));
+            throw error;
+          }
           const before = app.getAppMetrics();
           const begin = Date.now();
           const memory = [];
@@ -96,7 +116,8 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
             const previous = before.find(start => start.pid === current.pid);
             return sum + (previous ? current.cpu.cumulativeCPUUsage - previous.cpu.cumulativeCPUUsage : 0);
           }, 0);
-          const row = { round, appearance, mode, speaking, seconds,
+          const row = { round, appearance, mode, speaking, panel, seconds,
+            controlledVisibility: process.env.JARVIS_BENCHMARK_CONTROL_VISIBILITY === '1',
             fps: +(drawTimes.length * 1000 / (end - begin)).toFixed(2),
             p50: percentile(intervals, .5), p95: percentile(intervals, .95), p99: percentile(intervals, .99),
             cpuOneCore: +(cpu * 100000 / (end - begin)).toFixed(2),
@@ -106,12 +127,16 @@ exports.measure = async ({ contents, fixture, selectAppearance, until, findHost 
             refreshHz: screen.getPrimaryDisplay().displayFrequency };
           appendFileSync(path.join(out, process.env.JARVIS_APPEARANCE_REPORT ?? 'benchmark.ndjson'), JSON.stringify(row) + '\n');
           console.log('APPEARANCE_METRICS', JSON.stringify(row));
+          if (panel) BrowserWindow.getAllWindows().find(window => window.getTitle() === 'Jarvis Control Panel')?.close();
         }
       }
     }
     await switchMode('command');
-    console.log('BENCHMARK_AUDIO', JSON.stringify(await js(`Object.fromEntries(
-      [...document.querySelectorAll('.diagnostics dt')].map(dt => [dt.textContent,dt.nextElementSibling.textContent]))`)));
+    const audio = await js(`Object.fromEntries(
+      [...document.querySelectorAll('.diagnostics dt')].map(dt => [dt.textContent,dt.nextElementSibling.textContent]))`);
+    const audioReport = (process.env.JARVIS_APPEARANCE_REPORT ?? 'benchmark.ndjson').replace(/\.ndjson$/, '') + '-audio.ndjson';
+    appendFileSync(path.join(out, audioReport), JSON.stringify({ round, ...audio }) + '\n');
+    console.log('BENCHMARK_AUDIO', JSON.stringify(audio));
     assert.equal(fixture.connects, 1);
     clearInterval(feed);
     await click('Stop');

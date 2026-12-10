@@ -6,11 +6,13 @@ import { CAPTURE_BYTES, LiveVoiceSession } from './live-session.cjs';
 
 import { WindowPresentation } from './presentation.cjs';
 import type { CockpitSnapshot, Presentation } from './session-status.cjs';
+import { defaultPreferences, panelStatus, personalityInstruction, preferencePatch, PreferenceStore } from './preferences.cjs';
+import type { PanelStatus, Preferences } from './preference-types.js';
 
 const settingsUrl = 'jarvis://desktop/settings.html';
 const scheme = 'jarvis';
 const home = 'jarvis://desktop/index.html';
-const partition = 'jarvis-desktop';
+const partition = 'persist:jarvis-desktop';
 const rendererDir = path.join(__dirname, '../desktop-renderer');
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
@@ -42,15 +44,22 @@ async function serveRenderer(request: Request): Promise<Response> {
 }
 
 async function start(): Promise<void> {
-  const desktopSession = session.fromPartition(partition);
+  const desktopSession = session.fromPartition(partition, { cache: false });
+  const config = readLiveConfig();
+  const preferences = new PreferenceStore(path.join(app.getPath('userData'), 'cockpit-preferences.json'), defaultPreferences(config));
+  await preferences.load();
   let panel: BrowserWindow | null = null;
   let primary: WebContents | null = null;
   let presentation: WindowPresentation;
   let revision = 0;
   let micReady = false;
   let visible = false;
+  let panelVisible = false;
+  let transcribing = false;
+  let reported: PanelStatus = { microphones: [] };
   function snapshot(): CockpitSnapshot {
-    return { revision, mode: presentation.mode, expanded: presentation.expanded, pinned: presentation.pinned, visible, voice: voice.snapshot(), micReady };
+    return { revision, mode: presentation.mode, expanded: presentation.expanded, pinned: presentation.pinned, visible,
+      voice: voice.snapshot(), micReady, preferences: preferences.current, preferenceWarning: preferences.warning, panelVisible, transcribing };
   }
   function publish() {
     revision++;
@@ -61,7 +70,7 @@ async function start(): Promise<void> {
     }
   }
 
-  const voice = new LiveVoiceSession(readLiveConfig(), (event) => {
+  const voice = new LiveVoiceSession(config, (event) => {
     const contents = primary;
     if (contents && !contents.isDestroyed() && contents.getURL() === home) contents.send('voice:event', event);
     if (event.type === 'status') {
@@ -91,8 +100,23 @@ async function start(): Promise<void> {
       throw new Error('Session status request denied');
     }
   }
+  function assertPanel(event: IpcMainInvokeEvent) {
+    assertSender(event, true);
+    if (!panel || event.sender !== panel.webContents) throw new Error('Control Panel request denied');
+  }
+  function applyCompanionPreferences() {
+    const { companionExpanded, companionPinned } = preferences.current;
+    presentation.setExpanded(companionExpanded);
+    presentation.setPinned(companionPinned);
+  }
+  async function savePreferences(patch: Partial<Preferences> | null) {
+    await preferences.save(patch);
+    if (!primary || primary.isDestroyed()) return;
+    applyCompanionPreferences();
+    publish();
+  }
   const handle = <Args extends unknown[]>(
-    channel: string, validate: (args: unknown[]) => args is Args, run: (...args: Args) => void,
+    channel: string, validate: (args: unknown[]) => args is Args, run: (...args: Args) => void | Promise<void>,
   ) => {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
       assertSender(event);
@@ -113,6 +137,39 @@ async function start(): Promise<void> {
     if (!noArgs(args)) throw new Error('Cockpit request denied');
     return snapshot();
   });
+  ipcMain.handle('settings:save', (event, ...args: unknown[]) => {
+    assertPanel(event);
+    if (args.length !== 1) throw new Error('Preference request denied');
+    const parsed = preferencePatch.safeParse(args[0]);
+    if (!parsed.success) throw new Error('Preference request denied');
+    return savePreferences(parsed.data);
+  });
+  ipcMain.handle('settings:reset', (event, ...args: unknown[]) => {
+    assertPanel(event);
+    if (!noArgs(args)) throw new Error('Preference request denied');
+    return savePreferences(null);
+  });
+  ipcMain.handle('settings:status', (event, ...args: unknown[]) => {
+    assertPanel(event);
+    if (!noArgs(args)) throw new Error('Diagnostics request denied');
+    return reported;
+  });
+  for (const field of ['appearance', 'motion'] as const) {
+    ipcMain.handle('cockpit:' + field, (event, ...args: unknown[]) => {
+      assertSender(event);
+      if (args.length !== 1) throw new Error('Preference request denied');
+      const parsed = preferencePatch.safeParse({ [field]: args[0] });
+      if (!parsed.success || args[0] === undefined) throw new Error('Preference request denied');
+      return savePreferences(parsed.data);
+    });
+  }
+  handle('cockpit:report-panel', (args): args is [PanelStatus] => args.length === 1 && panelStatus.safeParse(args[0]).success,
+    status => {
+      if (!panelVisible || !panel || panel.isDestroyed()) return;
+      reported = status;
+      panel.webContents.send('settings:status-changed', reported);
+    });
+  handle('cockpit:default-microphone', noArgs, () => savePreferences({ microphone: null }));
   handle('cockpit:presentation', (args): args is [Presentation] =>
     args.length === 1 && (args[0] === 'companion' || args[0] === 'command'), (mode) => {
     if (presentation.mode !== mode) {
@@ -123,10 +180,10 @@ async function start(): Promise<void> {
   });
   const oneBoolean = (args: unknown[]): args is [boolean] => args.length === 1 && typeof args[0] === 'boolean';
   handle('cockpit:expand', oneBoolean, expanded => {
-    if (presentation.mode === 'companion') { presentation.setExpanded(expanded); publish(); }
+    if (presentation.mode === 'companion') return savePreferences({ companionExpanded: expanded });
   });
   handle('cockpit:pin', oneBoolean, pinned => {
-    if (presentation.mode === 'companion') { presentation.setPinned(pinned); publish(); }
+    if (presentation.mode === 'companion') return savePreferences({ companionPinned: pinned });
   });
   handle('cockpit:close-companion', noArgs, () => {
     if (presentation.mode === 'companion') presentation.window.close();
@@ -137,9 +194,19 @@ async function start(): Promise<void> {
   });
   handle('cockpit:settings', noArgs, async () => {
     if (panel) { if (panel.isMinimized()) panel.restore(); panel.focus(); return; }
-    const window = createWindow('Jarvis Control Panel', 'settings-preload.cjs', 480, 380);
+    const window = createWindow('Jarvis Control Panel', 'settings-preload.cjs', 600, 735);
     panel = window;
-    window.on('closed', () => { panel = null; });
+    const updatePanelVisibility = (next: boolean) => {
+      if (panelVisible === next) return;
+      panelVisible = next;
+      if (!next) reported = { microphones: [] };
+      publish();
+    };
+    window.on('show', () => updatePanelVisibility(true));
+    window.on('restore', () => updatePanelVisibility(true));
+    window.on('minimize', () => updatePanelVisibility(false));
+    window.on('hide', () => updatePanelVisibility(false));
+    window.on('closed', () => { panel = null; updatePanelVisibility(false); });
     window.webContents.on('render-process-gone', () => window.destroy());
     try {
       await window.loadURL(settingsUrl);
@@ -148,7 +215,13 @@ async function start(): Promise<void> {
       if (!window.isDestroyed()) { window.destroy(); throw new Error('Control Panel unavailable'); }
     }
   });
-  handle('voice:start', noArgs, () => voice.start());
+  handle('voice:start', noArgs, () => {
+    const provider = voice.snapshot().provider;
+    if (provider === 'connecting' || provider === 'live') return;
+    const selected = preferences.current;
+    transcribing = selected.captions;
+    voice.start({ voice: selected.voice, captions: selected.captions, personality: personalityInstruction(selected) });
+  });
   handle('voice:stop', noArgs, () => voice.stop());
   handle('voice:mute', (args): args is [number, boolean] => args.length === 2 && isId(args[0]) && typeof args[1] === 'boolean',
     (id: number, muted: boolean) => voice.mute(id, muted));
@@ -194,6 +267,7 @@ async function start(): Promise<void> {
   primary = contents;
   secureNavigation(contents);
   presentation = new WindowPresentation(command, companion, view, screen);
+  applyCompanionPreferences();
   for (const window of [command, companion]) {
     const setVisibility = (next: boolean) => {
       if (presentation.window === window && visible !== next) {

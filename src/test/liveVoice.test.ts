@@ -29,6 +29,31 @@ const audio = { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=2
 afterEach(() => vi.useRealTimers());
 
 describe('Gemini Live voice session', () => {
+  it('uses saved voice settings on the next session without changing active transcription', async () => {
+    const { session, acknowledge, receive, events, settings, callbacks } = fixture();
+    const options = { voice: 'Aoede', captions: false, personality: 'Speak concisely.' };
+    session.start(options);
+    await Promise.resolve();
+    acknowledge();
+    options.captions = true;
+    options.voice = 'Orus';
+    session.start(options);
+    receive({ outputTranscription: { text: 'Ignored until the next session.' } });
+    expect(callbacks).toHaveLength(1);
+    expect(events.some(event => event.type === 'caption')).toBe(false);
+    expect(session.snapshot().voice).toBe('Aoede');
+    session.stop();
+    session.start(options);
+    await Promise.resolve();
+    acknowledge();
+    receive({ outputTranscription: { text: 'Visible next session.' } });
+    expect(events).toContainEqual({ type: 'caption', id: 2, text: 'Visible next session.' });
+    expect(settings).toHaveBeenLastCalledWith(expect.objectContaining({
+      outputAudioTranscription: {}, systemInstruction: 'Speak concisely.',
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Orus' } } },
+    }));
+    session.stop();
+  });
   it('gates input on setup and mute, keeps one connection across turns and closes on stop', async () => {
     const { session, transport, callbacks, acknowledge, receive, settings } = fixture();
     const pcm = new Uint8Array(CAPTURE_BYTES);

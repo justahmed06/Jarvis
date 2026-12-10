@@ -39,12 +39,13 @@ export class VoiceAudio {
   // Call during the Start gesture so Chromium can enable playback.
   resume() { return Promise.all([this.playback.resume(), this.input.resume()]); }
 
-  async startCapture(send: (pcm: Uint8Array) => Promise<void>, onEnded: () => void) {
+  async startCapture(send: (pcm: Uint8Array) => Promise<void>, onEnded: () => void, deviceId?: string) {
     const input = this.input;
     await input.audioWorklet.addModule(workletUrl);
     if (this.closed) return;
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true,
+        deviceId: deviceId ? { exact: deviceId } : undefined },
       video: false,
     });
     if (this.closed) {

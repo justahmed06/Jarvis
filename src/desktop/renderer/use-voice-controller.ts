@@ -2,14 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import type { Presentation } from '../session-status.cjs';
 import { VoiceAudio } from './audio.js';
 import { useCockpit } from './use-cockpit.js';
+import type { MicrophoneChoice } from '../preference-types.js';
 
-type Run = { audio: VoiceAudio; id?: number; captureStarted: boolean; interruptPending: boolean; nextCaption: boolean };
+type Run = { audio: VoiceAudio; id?: number; captureStarted: boolean; interruptPending: boolean; nextCaption: boolean; microphone?: MicrophoneChoice };
 
 export function useVoiceController() {
   const bridge = window.jarvisDesktop;
   const { snapshot, unavailable } = useCockpit(bridge);
   const status = snapshot?.voice;
   const [problem, setProblem] = useState('');
+  const [missingInput, setMissingInput] = useState<MicrophoneChoice>();
   const [starting, setStarting] = useState(false);
   const [micReady, setMicReady] = useState(false);
   const [diagnostics, setDiagnostics] = useState<ReturnType<VoiceAudio['diagnostics']>>();
@@ -54,14 +56,22 @@ export function useVoiceController() {
             const onEnded = () => {
               if (current.current === run) stop('Microphone disconnected or capture failed. Check Windows microphone settings and start again.');
             };
-            void run.audio.startCapture((pcm) => bridge.sendVoiceAudio(next.id, pcm), onEnded).then(
+            void run.audio.startCapture((pcm) => bridge.sendVoiceAudio(next.id, pcm), onEnded, run.microphone?.id).then(
               async () => {
                 if (current.current !== run) return;
                 setMicReady(true);
                 try { await bridge.captureReady(next.id); }
                 catch { if (current.current === run) stop('Microphone status unavailable. The session stopped.'); }
               },
-              () => { if (current.current === run) stop('Could not open the microphone. Check Windows desktop microphone access and the default input device.'); },
+              (error: unknown) => {
+                if (current.current !== run) return;
+                if (run.microphone && error instanceof DOMException && ['NotFoundError', 'OverconstrainedError'].includes(error.name)) {
+                  setMissingInput(run.microphone);
+                  stop();
+                } else {
+                  stop('Could not open the microphone. Check Windows desktop microphone access and the selected input device.');
+                }
+              },
             );
           }
         }
@@ -100,13 +110,15 @@ export function useVoiceController() {
   async function start() {
     if (!bridge || current.current) return;
     setProblem('');
+    setMissingInput(undefined);
     setStarting(true);
     let run: Run | undefined;
     try {
       const audio = new VoiceAudio(() => {
         if (current.current?.audio === audio) setDiagnostics(audio.diagnostics());
       });
-      run = { audio, captureStarted: false, interruptPending: false, nextCaption: true };
+      run = { audio, captureStarted: false, interruptPending: false, nextCaption: true,
+        microphone: snapshot?.preferences.microphone ?? undefined };
       current.current = run;
       setDiagnostics(run.audio.diagnostics());
       await run.audio.resume();
@@ -114,6 +126,14 @@ export function useVoiceController() {
     } catch {
       if (current.current === run) stop('Could not start the voice test. Check your default playback device and try again.');
     }
+  }
+
+  async function useDefaultMicrophone() {
+    try {
+      await bridge?.useDefaultMicrophone();
+      setProblem('');
+      setMissingInput(undefined);
+    } catch { setProblem('Could not save the Windows default microphone.'); }
   }
 
   async function toggleMute() {
@@ -152,6 +172,12 @@ export function useVoiceController() {
     await bridge?.setCompanionExpanded(expanded);
   }
 
-  return { bridge, setPresentation, setCompanionExpanded, snapshot, status, problem: problem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
-    caption, processing, visualRevision, current, starting, micReady, diagnostics, start, stop, toggleMute, interrupt };
+  const missingMicrophone = missingInput && missingInput.id === snapshot?.preferences.microphone?.id;
+  const deviceProblem = missingMicrophone
+    ? `The selected microphone (${missingInput.label}) is unavailable. Select another input in the Control Panel or use the Windows default.`
+    : '';
+  return { bridge, setPresentation, setCompanionExpanded, snapshot, status,
+    problem: problem || deviceProblem || (unavailable ? 'Desktop status unavailable.' : ''), setProblem,
+    caption, processing, visualRevision, current, starting, micReady, diagnostics, start, stop, toggleMute, interrupt,
+    missingMicrophone, useDefaultMicrophone };
 }
