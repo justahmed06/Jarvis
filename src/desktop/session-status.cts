@@ -20,6 +20,23 @@ export type VoiceEvent =
   | { type: 'clear'; id: number; reason: 'barge-in' | 'manual' | 'session-ended' };
 
 export type Presentation = 'command' | 'companion';
+
+export type VisionKind = 'screen' | 'window';
+export type VisionState = 'idle' | 'choosing' | 'capturing' | 'review' | 'shared';
+export interface VisionSourceSummary { name: string; kind: VisionKind }
+export interface VisionStatus {
+  state: VisionState;
+  revision: number;
+  source?: VisionSourceSummary;
+  width?: number;
+  height?: number;
+  bytes?: number;
+  message?: string;
+}
+export interface VisionSource extends VisionSourceSummary {
+  token: string;
+  thumbnail?: string;
+}
 export interface CockpitSnapshot {
   revision: number;
   mode: Presentation;
@@ -32,6 +49,7 @@ export interface CockpitSnapshot {
   preferenceWarning: boolean;
   panelVisible: boolean;
   transcribing: boolean;
+  vision: VisionStatus;
 }
 export interface CockpitReader {
   getCockpit(): Promise<CockpitSnapshot>;
@@ -55,6 +73,12 @@ export interface JarvisDesktop extends CockpitReader {
   interruptVoice(id: number): Promise<void>;
   sendVoiceAudio(id: number, pcm: Uint8Array): Promise<void>;
   onVoiceEvent(listener: (event: VoiceEvent) => void): () => void;
+  listVisionSources(): Promise<VisionSource[]>;
+  captureVision(token: string): Promise<void>;
+  shareVision(revision: number): Promise<void>;
+  cancelVision(): Promise<void>;
+  clearVision(): Promise<void>;
+  getVisionPreview(revision: number): Promise<string | null>;
 }
 
 export interface JarvisSettings extends CockpitReader {

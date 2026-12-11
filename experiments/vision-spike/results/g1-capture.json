@@ -1,0 +1,45 @@
+{
+  "fixture": {
+    "bytes": 41597,
+    "size": {
+      "width": 1280,
+      "height": 724
+    }
+  },
+  "noise": {
+    "bytes": 1040008,
+    "quality": 80,
+    "size": {
+      "width": 1280,
+      "height": 1280
+    }
+  },
+  "mediaSourceIdMatches": true,
+  "probeDebug": {
+    "visible": true,
+    "bounds": {
+      "x": 100,
+      "y": 100,
+      "width": 303,
+      "height": 303
+    },
+    "thumb": {
+      "width": 1920,
+      "height": 1200
+    },
+    "pixel": [
+      255,
+      0,
+      255
+    ],
+    "magentaBefore": 204649,
+    "magentaDuring": 0,
+    "magentaAfter": 204649
+  },
+  "visibleBeforeProtection": true,
+  "excludedWithProtection": true,
+  "protectedPixelIsBlack": false,
+  "unprotectMs": 0.26,
+  "visibleAfterUnprotect": true,
+  "note": "G1 run on 2026-12-11, unlocked desktop, 1920x1200 at 150%. Window handle ids removed."
+}

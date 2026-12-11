@@ -3,7 +3,8 @@ const { execFile } = require('node:child_process');
 const { mkdtempSync, readdirSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const { app, BaseWindow, BrowserWindow, ipcMain, webContents } = require('electron');
+const { app, BaseWindow, BrowserWindow, ipcMain, nativeImage, webContents } = require('electron');
+const { monitorEventLoopDelay } = require('node:perf_hooks');
 
 const desktopBuild = path.resolve(process.env.JARVIS_SMOKE_BUILD || 'dist');
 if (process.env.JARVIS_SMOKE_SECONDARY_PROFILE) {
@@ -19,7 +20,7 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 const liveConfig = require(path.join(desktopBuild, 'desktop-main/live-config.cjs'));
 liveConfig.readLiveConfig = () => ({ model: 'gemini-smoke', key: 'fixture', voice: 'Charon', personality: '', captions: true });
 const live = require(path.join(desktopBuild, 'desktop-main/live-session.cjs'));
-const fixture = { connects: 0, closes: 0, micPackets: 0 };
+const fixture = { connects: 0, closes: 0, micPackets: 0, video: [] };
 live.LiveVoiceSession = class extends live.LiveVoiceSession {
   constructor(_config, emit) {
     super({ model: 'gemini-smoke', key: 'fixture', voice: 'Charon', personality: '' }, emit, async (_key, params) => {
@@ -29,7 +30,10 @@ live.LiveVoiceSession = class extends live.LiveVoiceSession {
       fixture.receive({ setupComplete: {} });
       return {
         close() { fixture.closes++; },
-        sendRealtimeInput(input) { if (input.audio) fixture.micPackets++; },
+        sendRealtimeInput(input) {
+          if (input.audio) fixture.micPackets++;
+          if (input.video) fixture.video.push(input.video);
+        },
       };
     });
   }
@@ -147,7 +151,7 @@ app.on('session-created', (desktopSession) => {
 const timeout = setTimeout(() => {
   console.error('Desktop smoke timed out');
   app.exit(1);
-}, appearanceBenchmark ? 360_000 : 45_000);
+}, appearanceBenchmark ? 360_000 : 60_000);
 
 // Let the test observe asynchronous native close events before Electron exits.
 let verified = false;
@@ -170,6 +174,7 @@ async function smoke() {
     'getCockpit', 'saveAppearance', 'saveMotion', 'useDefaultMicrophone', 'reportPanelStatus', 'onCockpit',
     'setPresentation', 'setCompanionExpanded', 'setCompanionPinned', 'closeCompanion', 'openSettings', 'captureReady',
     'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
+    'listVisionSources', 'captureVision', 'shareVision', 'cancelVision', 'clearVision', 'getVisionPreview',
   ]);
   await until(() => contents.executeJavaScript(
     "document.querySelector('[role=alert]')?.textContent === 'Desktop status unavailable.'",
@@ -340,6 +345,9 @@ async function smoke() {
     `), true);
     assert.equal(await otherWindow.webContents.executeJavaScript(`
       window.jarvisDesktop.saveAppearance('eclipse').then(() => false, e => e.message.includes('request denied'))
+    `), true);
+    assert.equal(await otherWindow.webContents.executeJavaScript(`
+      window.jarvisDesktop.listVisionSources().then(() => false, e => e.message.includes('request denied'))
     `), true);
   } finally {
     otherWindow.destroy();
@@ -749,11 +757,13 @@ async function smokeContinuity(window, contents, checkPermission) {
   assert.ok(after.revision > before.revision);
   assert.equal(fixture.connects, 1);
   assert.equal(fixture.closes, 0);
+  if (!study) await smokeVision({ contents, snapshot, switchTo, click, rendererPid, voiceId: before.voice.id, turns: after.voice.turns });
   await contents.executeJavaScript("jarvisDesktop.saveMotion('system')");
   await contents.executeJavaScript("window.fixtureMotion.matches = true; window.fixtureMotion.dispatchEvent(new Event('change'))");
   await until(() => contents.executeJavaScript("document.querySelector('.orb canvas').dataset.animate === 'false'"), 'reduced motion disables orb animation');
   await click('Interrupt');
   await until(() => contents.executeJavaScript("document.querySelector('.reply-card').textContent.includes('No captions received yet.')"), 'interrupt clears captions');
+  if (!study) assert.equal((await snapshot()).vision.state, 'shared', 'interruption keeps the shared screen context');
   await click('Mute');
   await checkState('muted');
   await until(async () => (await snapshot()).voice.muted, 'mute acknowledged');
@@ -764,6 +774,11 @@ async function smokeContinuity(window, contents, checkPermission) {
   assert.equal(await contents.executeJavaScript('window.fixtureStreams[0].getAudioTracks()[0].readyState'), 'ended');
   assert.equal(fixture.closes, 1);
   await checkState('disconnected');
+  if (!study) {
+    await until(async () => (await snapshot()).vision.state === 'idle', 'Stop discards local screen context');
+    assert.equal(await contents.executeJavaScript("document.querySelector('.vision-preview')"), null);
+    assert.equal(fixture.video.length, 2);
+  }
   const devicePanel = await open();
   await devicePanel.webContents.executeJavaScript("jarvisSettings.savePreferences({ microphone: { id: 'fixture-missing-device', label: 'Unplugged headset' } })");
   await click('Reconnect');
@@ -792,6 +807,136 @@ async function smokeContinuity(window, contents, checkPermission) {
   assert.equal(companion.isDestroyed(), true);
   assert.equal(fixture.closes, 3);
   console.log('Shared lifecycle passed: one stream and connection across mode changes, all 120 buffers played, settings isolated, capture and transport released');
+}
+
+async function smokeVision({ contents, snapshot, switchTo, click, rendererPid, voiceId, turns }) {
+  const vision = async () => (await snapshot()).vision;
+  const run = expression => contents.executeJavaScript(expression, true);
+  const denied = expression => run(`(${expression}).then(() => false, () => true)`);
+  const fixtureName = 'Vision Fixture Window';
+  const sourceButton = `document.querySelector('[aria-label=${JSON.stringify('Capture window: ' + fixtureName)}]')`;
+  for (const expression of [
+    "jarvisDesktop.captureVision('window:1:0')", 'jarvisDesktop.captureVision(42)', "jarvisDesktop.captureVision('00000000-0000-4000-8000-000000000000')",
+    'jarvisDesktop.shareVision(1)', 'jarvisDesktop.shareVision(-1)', "jarvisDesktop.getVisionPreview('1')", 'jarvisDesktop.cancelVision(1)',
+    'jarvisDesktop.listVisionSources(true)',
+  ]) assert.equal(await denied(expression), true, expression + ' is rejected');
+
+  // A visible window with a known colour, captured through the production path and the real Windows capturer.
+  const target = new BrowserWindow({ x: 60, y: 60, width: 420, height: 300, show: true, backgroundColor: '#1d7f6e', title: fixtureName });
+  target.on('page-title-updated', event => event.preventDefault());
+  const choose = async () => {
+    await click('Share screen');
+    await until(async () => (await vision()).state === 'choosing', 'source selection starts');
+    await until(() => run(sourceButton + ' !== null'), 'real Windows sources are listed', 10_000);
+  };
+  const timings = { listMs: [], captureMs: [] };
+  const capture = async () => {
+    let mark = Date.now();
+    await choose();
+    timings.listMs.push(Date.now() - mark);
+    mark = Date.now();
+    await run(sourceButton + '.click()');
+    await until(async () => (await vision()).state === 'review', 'fixture window captured for review', 10_000);
+    timings.captureMs.push(Date.now() - mark);
+    return vision();
+  };
+  try {
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await run(`document.querySelector('[aria-label="Live Context"]').click()`);
+    await until(() => run("!document.querySelector('#live-context').hidden"), 'Live Context opens');
+    await choose();
+    const offered = await run("[...document.querySelectorAll('.vision-source')].map(button => button.getAttribute('aria-label'))");
+    assert.ok(!offered.some(name => /Jarvis (Command Center|Companion|Control Panel)/.test(name)), 'Jarvis windows are never offered: ' + offered.join(', '));
+    await click('Cancel');
+    await until(async () => (await vision()).state === 'idle', 'cancel while choosing');
+
+    const loop = monitorEventLoopDelay({ resolution: 5 });
+    loop.enable();
+    const review = await capture();
+    loop.disable();
+    const blockMs = Math.round(loop.max / 1e6);
+    assert.ok(review.width <= 1280 && review.height <= 1280 && review.bytes <= 1024 * 1024 && review.bytes > 0);
+    await until(() => run("document.querySelector('.vision-preview img')?.naturalWidth > 0"), 'review preview renders under the CSP');
+    const decoded = nativeImage.createFromDataURL(await run(`jarvisDesktop.getVisionPreview(${review.revision})`));
+    const { width, height } = decoded.getSize();
+    const bitmap = decoded.toBitmap();
+    const centre = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+    const pixel = [bitmap[centre + 2], bitmap[centre + 1], bitmap[centre]];
+    assert.ok(Math.abs(pixel[0] - 0x1d) < 24 && Math.abs(pixel[1] - 0x7f) < 24 && Math.abs(pixel[2] - 0x6e) < 24, 'captured fixture colour ' + pixel);
+    assert.equal(fixture.video.length, 0, 'nothing is sent before Share');
+    await switchTo('companion');
+    await until(() => run("document.querySelector('.companion-vision [role=status]')?.textContent.includes('awaiting review')"), 'Companion shows the pending review');
+    await switchTo('command');
+    assert.equal((await vision()).revision, review.revision, 'presentation changes keep the review');
+    await click('Discard');
+    await until(async () => (await vision()).state === 'idle', 'discard returns to idle');
+    assert.equal(fixture.video.length, 0, 'discard sends nothing');
+
+    // Share while a reply is playing and the microphone keeps streaming.
+    const playedBefore = await run('window.fixtureEnds');
+    const timelineStart = await run('window.fixtureTimeline.length');
+    const micBefore = fixture.micPackets;
+    const samples = Buffer.alloc(960);
+    for (let sample = 0; sample < 480; sample++) samples.writeInt16LE(Math.round(Math.sin(sample / 8) * 1300), sample * 2);
+    const burst = 100;
+    fixture.receive({ serverContent: { modelTurn: { parts: Array.from({ length: burst }, () => ({ inlineData: { mimeType: 'audio/pcm;rate=24000', data: samples.toString('base64') } })) } } });
+    fixture.receive({ serverContent: { turnComplete: true } });
+    const shared = await capture();
+    await click('Share with Gemini');
+    await until(async () => (await vision()).state === 'shared', 'capture shared with the live session');
+    assert.equal(fixture.video.length, 1);
+    assert.equal(fixture.video[0].mimeType, 'image/jpeg');
+    const sent = Buffer.from(fixture.video[0].data, 'base64');
+    assert.ok(sent.length === shared.bytes && sent[0] === 0xff && sent[1] === 0xd8);
+    assert.equal(await denied(`jarvisDesktop.shareVision(${shared.revision})`), true, 'a stale revision cannot resend');
+    assert.equal(fixture.video.length, 1);
+    await until(() => run("document.querySelector('.vision-chip')?.textContent === 'Screen shared'"), 'shared chip appears');
+    assert.match(await run("document.querySelector('.vision-disclosure').textContent"), /does not erase what Gemini already received/);
+    await switchTo('companion');
+    await until(() => run(`document.querySelector('.companion-vision [role=status]')?.textContent === 'Screen shared: ${fixtureName}'`), 'Companion shows shared context');
+    await switchTo('command');
+    await until(() => run('window.fixtureEnds === ' + (playedBefore + burst)), 'reply plays completely while capturing and sharing', 10_000);
+    const timeline = (await run('window.fixtureTimeline')).slice(timelineStart);
+    const gapMs = Math.round(1000 * Math.max(0, ...timeline.slice(1).map(({ when }, i) => when - timeline[i].when - timeline[i].duration)));
+    assert.equal(gapMs, 0, 'capture and share leave scheduled audio continuous');
+    assert.ok(fixture.micPackets > micBefore, 'microphone frames keep flowing during capture');
+    const status = await snapshot();
+    assert.equal(status.voice.id, voiceId);
+    assert.equal(status.voice.provider, 'live');
+    assert.equal(status.voice.turns, turns + 1);
+    assert.equal(contents.getOSProcessId(), rendererPid);
+    assert.equal(await run('window.fixtureStreams.length'), 1);
+    assert.equal(fixture.connects, 1);
+    assert.equal(fixture.closes, 0);
+
+    await click('Clear');
+    await until(async () => (await vision()).state === 'idle' && !(await run("document.querySelector('.vision-preview, .vision-chip')")), 'Clear removes the local copy');
+    assert.equal(fixture.video.length, 1);
+
+    // Full-screen capture hides Jarvis only for the capture and restores normal visibility.
+    await click('Share screen');
+    await until(() => run("document.querySelector('.vision-source[aria-label^=\"Capture screen:\"]') !== null"), 'screens are listed');
+    await run(`document.querySelector('.vision-source[aria-label^="Capture screen:"]').click()`);
+    // A locked or sleeping desktop returns black frames, which the production blank check must reject.
+    await until(async () => {
+      const { state, message } = await vision();
+      return state === 'review' || (state === 'idle' && /appears blank/.test(message ?? ''));
+    }, 'screen captured for review or rejected as blank', 10_000);
+    const screenResult = (await vision()).state === 'review' ? 'reviewed' : 'rejected as blank';
+    for (const host of BaseWindow.getAllWindows()) if (host !== target) assert.equal(host.isContentProtected(), false, host.getTitle() + ' is visible to other capture again');
+    if (screenResult === 'reviewed') await click('Discard');
+
+    // Leave one shared image for the interruption and Stop checks that follow.
+    await capture();
+    await click('Share with Gemini');
+    await until(async () => (await vision()).state === 'shared', 'second share');
+    const images = readdirSync(profile, { recursive: true }).filter(name => /\.(jpe?g|png|bmp)$/i.test(String(name)));
+    assert.deepEqual(images, [], 'no screen image is written to the profile');
+    await run(`document.querySelector('[aria-label="Close Live Context"]').click()`);
+    console.log(`Vision smoke passed: source list ${timings.listMs.join('/')} ms, window capture ${timings.captureMs.join('/')} ms, longest main-thread block ${blockMs} ms, ${review.width}x${review.height} ${review.bytes} B, share during playback without gaps, Jarvis windows excluded, full screen ${screenResult}, nothing stored`);
+  } finally {
+    target.destroy();
+  }
 }
 
 async function run() {

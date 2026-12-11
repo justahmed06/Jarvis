@@ -7,6 +7,7 @@ import { ControlPanel } from './settings.js';
 import { AppearanceSelect, useAppearance } from './visual/use-appearance.js';
 import { usePanelStatus } from './use-panel-status.js';
 import { DiagnosticReadout } from './diagnostics.js';
+import { CompanionScreenStatus, ScreenContextCard, ScreenSharedChip } from './screen-context.js';
 import './shell.css';
 
 const stateLabels = {
@@ -20,6 +21,7 @@ function PrimaryWindow() {
     micReady, diagnostics, start, stop, toggleMute, interrupt, missingMicrophone, useDefaultMicrophone } = voice;
   const [showContext, setShowContext] = useState(false);
   const preferences = snapshot?.preferences;
+  const vision = snapshot?.vision;
   const appearance = preferences?.appearance ?? 'aura';
   const quality = preferences?.quality ?? 'auto';
   const motionPreference = preferences?.motion ?? 'system';
@@ -112,6 +114,7 @@ function PrimaryWindow() {
       {error}
       {microphoneRecovery}
       {overflow}
+      <CompanionScreenStatus bridge={bridge} vision={vision}/>
       {!active && <p className="muted-text">Start shares microphone audio with Google.</p>}
       {captions && <section className="companion-caption" aria-label="Reply captions"><h2>Reply captions</h2>{captionText}</section>}
     </div>
@@ -134,6 +137,7 @@ function PrimaryWindow() {
         {orb}
         <div className="stage-controls">
           {statusLabel}
+          <ScreenSharedChip vision={vision}/>
         </div>
       </section>
       <aside id="live-context" className="context" hidden={!showContext} aria-label="Live Context">
@@ -151,6 +155,7 @@ function PrimaryWindow() {
             <div><dt>Session ID</dt><dd>{status?.id || '—'}</dd></div>
           </dl>
         </section>
+        <ScreenContextCard bridge={bridge} vision={vision} connected={connected}/>
         {captions && <section className="context-card reply-card">
           <h3>Reply captions</h3>{captionText}
         </section>}
@@ -159,7 +164,7 @@ function PrimaryWindow() {
           <dl>
             <div><dt>Provider turns ended</dt><dd>{status?.turns ?? 0}</dd></div>
             <div><dt>Barge-ins reported</dt><dd>{status?.interruptions ?? 0}</dd></div>
-            <div><dt>Screen capture</dt><dd>Disabled</dd></div>
+            <div><dt>Screen context</dt><dd>{vision?.state === 'shared' ? 'Shared' : 'Not shared'}</dd></div>
           </dl>
         </section>
         {diagnostics && <details className="context-card diagnostics">

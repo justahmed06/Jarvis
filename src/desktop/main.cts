@@ -1,4 +1,4 @@
-import { app, BaseWindow, BrowserWindow, ipcMain, protocol, screen, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { app, BaseWindow, BrowserWindow, desktopCapturer, ipcMain, protocol, screen, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readLiveConfig } from './live-config.cjs';
@@ -8,13 +8,14 @@ import { WindowPresentation } from './presentation.cjs';
 import type { CockpitSnapshot, Presentation } from './session-status.cjs';
 import { defaultPreferences, panelStatus, personalityInstruction, preferencePatch, PreferenceStore } from './preferences.cjs';
 import type { PanelStatus, Preferences } from './preference-types.js';
+import { VISION_TOKEN, VisionController } from './vision.cjs';
 
 const settingsUrl = 'jarvis://desktop/settings.html';
 const scheme = 'jarvis';
 const home = 'jarvis://desktop/index.html';
 const partition = 'persist:jarvis-desktop';
 const rendererDir = path.join(__dirname, '../desktop-renderer');
-const csp = "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 app.enableSandbox();
 protocol.registerSchemesAsPrivileged([
@@ -59,7 +60,8 @@ async function start(): Promise<void> {
   let reported: PanelStatus = { microphones: [] };
   function snapshot(): CockpitSnapshot {
     return { revision, mode: presentation.mode, expanded: presentation.expanded, pinned: presentation.pinned, visible,
-      voice: voice.snapshot(), micReady, preferences: preferences.current, preferenceWarning: preferences.warning, panelVisible, transcribing };
+      voice: voice.snapshot(), micReady, preferences: preferences.current, preferenceWarning: preferences.warning, panelVisible, transcribing,
+      vision: vision.status };
   }
   function publish() {
     revision++;
@@ -75,8 +77,19 @@ async function start(): Promise<void> {
     if (contents && !contents.isDestroyed() && contents.getURL() === home) contents.send('voice:event', event);
     if (event.type === 'status') {
       if (event.status.provider !== 'live') micReady = false;
+      vision.setSession(event.status.provider === 'live' ? event.status.id : 0);
       publish();
     }
+  });
+  const ownWindows = () => [command, companion, panel].filter((window): window is BaseWindow => !!window && !window.isDestroyed());
+  const vision = new VisionController({
+    listSources: options => desktopCapturer.getSources({ ...options, fetchWindowIcons: false }),
+    excludedIds: () => ownWindows().map(window => window.getMediaSourceId()),
+    protect: enabled => { for (const window of ownWindows()) window.setContentProtection(enabled); },
+    send: jpeg => {
+      if (!voice.shareImage(voice.snapshot().id, jpeg)) throw new Error('Voice session unavailable');
+    },
+    changed: () => publish(),
   });
   const canUseMicrophone = (contents: Electron.WebContents | null, topFrame: boolean, url?: string) =>
     voice.canCapture() && topFrame && contents === primary && url === home;
@@ -116,7 +129,7 @@ async function start(): Promise<void> {
     publish();
   }
   const handle = <Args extends unknown[]>(
-    channel: string, validate: (args: unknown[]) => args is Args, run: (...args: Args) => void | Promise<void>,
+    channel: string, validate: (args: unknown[]) => args is Args, run: (...args: Args) => unknown,
   ) => {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
       assertSender(event);
@@ -215,6 +228,13 @@ async function start(): Promise<void> {
       if (!window.isDestroyed()) { window.destroy(); throw new Error('Control Panel unavailable'); }
     }
   });
+  const isToken = (args: unknown[]): args is [string] => args.length === 1 && typeof args[0] === 'string' && VISION_TOKEN.test(args[0]);
+  handle('vision:list', noArgs, () => vision.list());
+  handle('vision:capture', isToken, token => vision.capture(token));
+  handle('vision:share', oneId, revision => vision.share(revision));
+  handle('vision:cancel', noArgs, () => vision.cancel());
+  handle('vision:clear', noArgs, () => vision.clear());
+  handle('vision:preview', oneId, revision => vision.preview(revision));
   handle('voice:start', noArgs, () => {
     const provider = voice.snapshot().provider;
     if (provider === 'connecting' || provider === 'live') return;
