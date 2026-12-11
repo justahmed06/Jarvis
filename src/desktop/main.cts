@@ -299,12 +299,23 @@ async function start(): Promise<void> {
   }
   command.on('closed', shutdown);
   companion.on('closed', shutdown);
+  app.on('second-instance', () => {
+    const window = presentation.window;
+    if (!primary || window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    if (!window.isVisible()) window.show();
+    window.focus();
+  });
   await contents.loadURL(home);
   command.show();
 }
 
-app.on('window-all-closed', () => app.quit());
-void app.whenReady().then(start).catch(() => {
-  console.error('Jarvis Command Center failed to start.');
-  app.exit(1);
-});
+if (app.requestSingleInstanceLock()) {
+  app.on('window-all-closed', () => app.quit());
+  void app.whenReady().then(start).catch(() => {
+    console.error('Jarvis Command Center failed to start.');
+    app.exit(1);
+  });
+} else {
+  app.quit();
+}

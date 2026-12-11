@@ -1,14 +1,21 @@
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
 const { mkdtempSync, readdirSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { app, BaseWindow, BrowserWindow, ipcMain, webContents } = require('electron');
 
+const desktopBuild = path.resolve(process.env.JARVIS_SMOKE_BUILD || 'dist');
+if (process.env.JARVIS_SMOKE_SECONDARY_PROFILE) {
+  app.setPath('userData', process.env.JARVIS_SMOKE_SECONDARY_PROFILE);
+  require(path.join(desktopBuild, 'desktop-main/main.cjs'));
+  return;
+}
+
 // Test-host injection only. Exercise the production session, IPC and Web Audio code
 // with Chromium's synthetic microphone and a socket-free provider transport.
 app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-const desktopBuild = path.resolve(process.env.JARVIS_SMOKE_BUILD || 'dist');
 const liveConfig = require(path.join(desktopBuild, 'desktop-main/live-config.cjs'));
 liveConfig.readLiveConfig = () => ({ model: 'gemini-smoke', key: 'fixture', voice: 'Charon', personality: '', captions: true });
 const live = require(path.join(desktopBuild, 'desktop-main/live-session.cjs'));
@@ -456,6 +463,26 @@ async function smokeContinuity(window, contents, checkPermission) {
   await click('Start voice');
   await until(async () => (await snapshot()).micReady && fixture.micPackets > 0, 'synthetic microphone ready');
   const before = await snapshot();
+  if (!study) {
+    window.minimize();
+    await until(() => window.isMinimized(), 'original Jarvis window minimized before duplicate launch');
+    let forwarded = false;
+    app.once('second-instance', () => { forwarded = true; });
+    await new Promise((resolve, reject) => {
+      execFile(process.execPath, [__filename], {
+        env: { ...process.env, JARVIS_SMOKE_SECONDARY_PROFILE: profile },
+        windowsHide: true, timeout: 8000,
+      }, error => error ? reject(error) : resolve());
+    });
+    await until(() => forwarded, 'duplicate launch forwards to the existing instance');
+    await until(async () => !window.isMinimized() && (await snapshot()).visible, 'duplicate launch restores the original window');
+    assert.equal((await snapshot()).voice.id, before.voice.id);
+    assert.equal(contents.getOSProcessId(), rendererPid);
+    assert.equal(await contents.executeJavaScript('window.fixtureStreams.length'), 1);
+    assert.equal(fixture.connects, 1);
+    assert.equal(fixture.closes, 0);
+    console.log('Single-instance smoke passed: duplicate launch exited, existing renderer and voice stream survived');
+  }
   await contents.executeJavaScript('window.jarvisDesktop.startVoice()');
   const checkState = state => until(() => contents.executeJavaScript(
     'document.querySelector(".orb").dataset.state === ' + JSON.stringify(state),
@@ -533,6 +560,8 @@ async function smokeContinuity(window, contents, checkPermission) {
     'settings receives bounded audio diagnostics');
   await until(() => contents.executeJavaScript('window.fixtureEnumerations > 0'), 'opening the panel in a consented session discovers inputs');
   assert.equal(await pc.executeJavaScript("jarvisSettings.savePreferences({ key: 'unexpected' }).then(() => false, () => true)"), true);
+  assert.equal(await pc.executeJavaScript("jarvisSettings.savePreferences({ voice: undefined }).then(() => false, () => true)"), true);
+  assert.equal((await snapshot()).preferences.voice, before.preferences.voice);
   assert.equal(await contents.executeJavaScript("jarvisDesktop.saveAppearance('invalid').then(() => false, () => true)"), true);
   await Promise.all([
     pc.executeJavaScript("jarvisSettings.savePreferences({ voice: 'Aoede', personality: 'concise', captions: false })"),
@@ -743,6 +772,9 @@ async function smokeContinuity(window, contents, checkPermission) {
   assert.equal(await contents.executeJavaScript('window.fixtureStreams.length'), 1);
   await click('Use Windows default');
   await until(async () => (await snapshot()).preferences.microphone === null, 'explicit recovery selects default without capture');
+  await until(() => contents.executeJavaScript(
+    "[...document.querySelectorAll('button')].every(button => button.textContent.trim() !== 'Use Windows default')",
+  ), 'renderer applied the saved default microphone before reconnecting');
   assert.equal(await contents.executeJavaScript('window.fixtureStreams.length'), 1);
   await click('Reconnect');
   await until(async () => (await snapshot()).micReady, 'fresh session ready');

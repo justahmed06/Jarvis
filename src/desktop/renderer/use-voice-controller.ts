@@ -131,8 +131,8 @@ export function useVoiceController() {
   async function useDefaultMicrophone() {
     try {
       await bridge?.useDefaultMicrophone();
+      // The recovery prompt follows the saved preference in the cockpit snapshot.
       setProblem('');
-      setMissingInput(undefined);
     } catch { setProblem('Could not save the Windows default microphone.'); }
   }
 
