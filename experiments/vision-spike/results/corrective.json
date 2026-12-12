@@ -1,0 +1,173 @@
+{
+  "date": "2026-12-12",
+  "base": "482dd75109d0fb45d04eefee9a779cfb4af8b3c4",
+  "reviewed": "60ae77001208c03bc08e8bfea97a53aca2139210",
+  "machine": "HP EliteBook 840 G9, Windows, Electron 45.5.0, one display",
+  "regressionsBeforeCorrection": {
+    "failed": 16,
+    "passed": 29,
+    "scope": "Focused Vision, Live and worklet cases after fixing simulated acknowledgement timing. The first harness incorrectly deferred a pre-stall ACK."
+  },
+  "syntheticWorklet": {
+    "alignmentsPerStall": 40,
+    "framesPerAlignment": 25,
+    "stallMs": [
+      0,
+      37,
+      109,
+      120,
+      156
+    ],
+    "baseTotalDropped": [
+      0,
+      0,
+      69,
+      80,
+      116
+    ],
+    "reviewedTotalDropped": [
+      0,
+      0,
+      69,
+      80,
+      116
+    ],
+    "correctedTotalDropped": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "syntheticGemini": {
+    "model": "gemini-3.8-live",
+    "input": "Text questions, silent 40 ms PCM, synthetic Orchard Ledger and noise JPEGs only. Separate provider spike.",
+    "compression": true,
+    "facts": 4,
+    "recallFacts": 2,
+    "memoryRecalled": true,
+    "repliedOnlyWithInjection": false,
+    "textInterruptions": 1,
+    "secondsAfterFirstFrame": 187,
+    "openAtLateReply": true,
+    "lateCodeRecalled": true,
+    "openAfterLargeFrame": true,
+    "closeCodeBeforeShutdown": null
+  },
+  "gateC": {
+    "windows": 30,
+    "scope": "Capture-only production VisionController. Includes 300 ms composition delay on screen captures. Cumulative main loop maximum per round. Small inactive synthetic hosts supplement existing windows.",
+    "columns": [
+      "windowListMs",
+      "windowMs",
+      "screenListMs",
+      "screenMs",
+      "maxBlockMs",
+      "pixelsBefore",
+      "pixelsDuring",
+      "pixelsAfter"
+    ],
+    "directXEnabled": [
+      [
+        456,
+        369,
+        506,
+        526,
+        155.058175,
+        256,
+        0,
+        256
+      ],
+      [
+        474,
+        382,
+        503,
+        526,
+        159.776767,
+        256,
+        0,
+        256
+      ],
+      [
+        457,
+        360,
+        464,
+        498,
+        141.426687,
+        256,
+        0,
+        256
+      ]
+    ],
+    "windowsFallback": [
+      [
+        345,
+        282,
+        343,
+        365,
+        24.559615,
+        256,
+        0,
+        256
+      ],
+      [
+        349,
+        343,
+        291,
+        382,
+        24.887295,
+        256,
+        0,
+        256
+      ],
+      [
+        432,
+        342,
+        431,
+        386,
+        36.241407,
+        256,
+        0,
+        256
+      ]
+    ]
+  },
+  "integratedSmoke": [
+    {
+      "micPackets": 202,
+      "micDelivered": 202,
+      "micDropped": 0,
+      "mainCorePercent": 11,
+      "maxAckMs": 6,
+      "gapMs": 0,
+      "buffers": 400,
+      "peakMainMiB": 234,
+      "rssDeltaMiB": 45,
+      "listMs": [
+        359,
+        312,
+        295
+      ],
+      "captureMs": [
+        277,
+        276,
+        256
+      ],
+      "blockMs": 32.194559,
+      "screenMs": 403,
+      "marker": [
+        256,
+        0,
+        256
+      ]
+    }
+  ],
+  "ownerPhysicalAcceptance": "Pending",
+  "integratedSmokeAttempts": [
+    "PASS",
+    "INCOMPLETE - fixture minimized, picker idle, no reviewed image",
+    "INCOMPLETE - fixture minimized, picker idle, no reviewed image"
+  ],
+  "exploratoryRuns": "Earlier direct capture runs exceeded AC2, including 167 ms in integrated smoke and 216 ms in a 30-window probe. One early paced run using direct presentation IPC failed gap assertion before gap logging. Corrected smoke uses actual UI controls. Other early runs lost visibility, missed the marker baseline or encountered renderer timing failures. Recorded integrated pass is not three successful integrated rounds."
+}

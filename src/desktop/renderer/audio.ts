@@ -1,9 +1,11 @@
 import workletUrl from './capture.worklet.js?url';
+import { MicAccounting, type WorkletFrame, type WorkletReport } from './mic-accounting.js';
 import { decodePcm16, encodePcm16 } from './pcm.js';
 import { PlaybackQueue, PLAYBACK_RATE } from './playback-queue.js';
 
 const RESIZE_LOOKAHEAD_SECONDS = 0.65;
 const RESIZE_SETTLING_SECONDS = 0.75;
+const FINAL_REPORT_MS = 250;
 
 function signalLevel(samples: Float32Array, start = 0, count = samples.length) {
   let squares = 0;
@@ -32,14 +34,15 @@ export class VoiceAudio {
   private closed = false;
   private epoch = 0;
   private muted = false;
-  private droppedMicFrames = 0;
+  private mic = new MicAccounting();
+  private finalReport?: () => void;
 
   constructor(private readonly onDiagnostics: () => void) {}
 
   // Call during the Start gesture so Chromium can enable playback.
   resume() { return Promise.all([this.playback.resume(), this.input.resume()]); }
 
-  async startCapture(send: (pcm: Uint8Array) => Promise<void>, onEnded: () => void, deviceId?: string) {
+  async startCapture(send: (pcm: Uint8Array) => Promise<unknown>, onEnded: () => void, deviceId?: string) {
     const input = this.input;
     await input.audioWorklet.addModule(workletUrl);
     if (this.closed) return;
@@ -59,19 +62,31 @@ export class VoiceAudio {
     const capture = new AudioWorkletNode(input, 'voice-capture', { channelCount: 1, channelCountMode: 'explicit' });
     this.capture = capture;
     this.mute(this.muted);
-    capture.port.onmessage = ({ data }: MessageEvent<{ samples: Float32Array; epoch: number; dropped: number }>) => {
-      if (data.dropped > this.droppedMicFrames) {
-        this.droppedMicFrames = data.dropped;
-        this.reportDiagnostics();
+    capture.port.onmessage = ({ data }: MessageEvent<(WorkletFrame & { samples: Float32Array }) | WorkletReport>) => {
+      if ('report' in data) {
+        // Mute and Stop reports carry losses that no later frame will report.
+        const before = this.mic.snapshot();
+        this.mic.report(data);
+        const after = this.mic.snapshot();
+        if (after.overflow !== before.overflow || after.flushed !== before.flushed) this.reportDiagnostics(true);
+        if (data.final) this.finalReport?.();
+        return;
       }
+      const overflow = this.mic.snapshot().overflow;
+      this.mic.frame(data);
+      if (this.mic.snapshot().overflow > overflow) this.reportDiagnostics();
       void (async () => {
         try {
           if (!this.closed && !this.muted && this.epoch === data.epoch) {
             this.inputLevel = signalLevel(data.samples);
             this.lastInputFrame = performance.now();
-            await send(encodePcm16(data.samples));
+            // Main answers true only when the frame reached the provider.
+            this.mic.sent(await send(encodePcm16(data.samples)) === true);
+          } else {
+            this.mic.suppressed();
           }
         } catch {
+          this.mic.sent(false);
           if (!this.closed) onEnded();
         } finally {
           if (!this.closed) capture.port.postMessage('ready');
@@ -173,9 +188,20 @@ export class VoiceAudio {
     return {
       ...this.queue.snapshot(this.playback.currentTime),
       playbackLatencyMs: this.playbackLatencyMs,
-      droppedMicFrames: this.droppedMicFrames,
+      ...this.micDiagnostics(),
       manualInterruptions: this.manualInterruptions,
     };
+  }
+
+  private micDiagnostics() {
+    const mic = this.mic.snapshot();
+    return { droppedMicFrames: mic.overflow, capturedMicFrames: mic.captured, sentMicFrames: mic.sent,
+      rejectedMicFrames: mic.rejected, suppressedMicFrames: mic.suppressed, flushedMicFrames: mic.flushed };
+  }
+
+  /** Sequence totals for the microphone, including losses reported on mute and Stop. */
+  microphone() {
+    return { ...this.mic.snapshot(), balanced: this.mic.balanced() };
   }
 
   clear(manual = false) {
@@ -192,14 +218,28 @@ export class VoiceAudio {
     this.queue.clear();
   }
 
-  close() {
-    if (this.closed) return;
+  /** Stops capture and playback. Resolves after the worklet's final loss report, or a short timeout. */
+  close(): Promise<void> {
+    if (this.closed) return Promise.resolve();
     this.closed = true;
+    const capture = this.capture;
+    // Ask for final totals before tearing down. Losses queued at Stop would
+    // otherwise stay invisible because no later frame can carry them.
+    const reported = new Promise<void>((resolve) => {
+      if (!capture) return resolve();
+      const timer = setTimeout(resolve, FINAL_REPORT_MS);
+      this.finalReport = () => { clearTimeout(timer); resolve(); };
+      capture.port.postMessage({ enabled: false, epoch: ++this.epoch, final: true });
+    });
     this.stream?.getTracks().forEach((track) => track.stop());
-    this.capture?.disconnect();
-    this.capture?.port.close();
     this.clear();
-    void this.input.close().catch(() => {});
     void this.playback.close().catch(() => {});
+    return reported.then(() => {
+      this.finalReport = undefined;
+      capture?.disconnect();
+      capture?.port.close();
+      void this.input.close().catch(() => {});
+      this.onDiagnostics();
+    });
   }
 }

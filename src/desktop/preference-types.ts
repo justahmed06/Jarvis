@@ -31,7 +31,17 @@ export interface AudioDiagnostics {
   queuedUnderruns: number;
   lateAudioUnderruns: number;
   droppedChunks: number;
+  /** Worklet overflow: captured frames lost because the bounded queue was full. */
   droppedMicFrames: number;
+  capturedMicFrames: number;
+  /** Frames main handed to the provider. */
+  sentMicFrames: number;
+  /** Frames main declined (stale session, mute, rate budget, transport failure). */
+  rejectedMicFrames: number;
+  /** Frames the renderer received after mute, Stop or an epoch change and did not offer to main. */
+  suppressedMicFrames: number;
+  /** Queued frames the worklet discarded on mute or Stop. */
+  flushedMicFrames: number;
   overflowTurns: number;
   manualInterruptions: number;
 }

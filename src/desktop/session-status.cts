@@ -20,6 +20,23 @@ export type VoiceEvent =
   | { type: 'clear'; id: number; reason: 'barge-in' | 'manual' | 'session-ended' };
 
 export type Presentation = 'command' | 'companion';
+
+export type VisionKind = 'screen' | 'window';
+export type VisionState = 'idle' | 'choosing' | 'capturing' | 'review' | 'shared';
+export interface VisionSourceSummary { name: string; kind: VisionKind }
+export interface VisionStatus {
+  state: VisionState;
+  revision: number;
+  source?: VisionSourceSummary;
+  width?: number;
+  height?: number;
+  bytes?: number;
+  message?: string;
+}
+export interface VisionSource extends VisionSourceSummary {
+  token: string;
+  thumbnail?: string;
+}
 export interface CockpitSnapshot {
   revision: number;
   mode: Presentation;
@@ -32,6 +49,7 @@ export interface CockpitSnapshot {
   preferenceWarning: boolean;
   panelVisible: boolean;
   transcribing: boolean;
+  vision: VisionStatus;
 }
 export interface CockpitReader {
   getCockpit(): Promise<CockpitSnapshot>;
@@ -53,8 +71,18 @@ export interface JarvisDesktop extends CockpitReader {
   stopVoice(): Promise<void>;
   muteVoice(id: number, muted: boolean): Promise<void>;
   interruptVoice(id: number): Promise<void>;
-  sendVoiceAudio(id: number, pcm: Uint8Array): Promise<void>;
+  /** Resolves true when main handed the frame to the provider. */
+  sendVoiceAudio(id: number, pcm: Uint8Array): Promise<boolean>;
   onVoiceEvent(listener: (event: VoiceEvent) => void): () => void;
+  listVisionSources(): Promise<VisionSource[]>;
+  captureVision(token: string): Promise<void>;
+  visionPreviewReady(revision: number): Promise<string>;
+  shareVision(revision: number, grant: string): Promise<void>;
+  cancelVision(): Promise<void>;
+  clearVision(): Promise<void>;
+  getVisionPreview(revision: number): Promise<string | null>;
+  /** Revokes any preview grant and closes a picker when Live Context is hidden. */
+  concealVision(): Promise<void>;
 }
 
 export interface JarvisSettings extends CockpitReader {

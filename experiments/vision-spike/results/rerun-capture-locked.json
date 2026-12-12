@@ -1,0 +1,77 @@
+{
+  "electron": "45.5.0",
+  "fixture": {
+    "bytes": 41597,
+    "width": 1280,
+    "height": 724
+  },
+  "noise": {
+    "bytes": 1040002,
+    "quality": 80
+  },
+  "protection": {
+    "desktopBlank": false,
+    "mediaSourceIdMatchesCapturer": true,
+    "probePixelsBefore": 0,
+    "probePixelsProtected": 0,
+    "probePixelsAfter": 0,
+    "toggleMs": 0.11,
+    "valid": false,
+    "excludedWhileProtected": false
+  },
+  "screenCapture": {
+    "totalMs": {
+      "min": 264.8,
+      "median": 714.9,
+      "max": 1216.4
+    },
+    "longestBlockMs": {
+      "min": 10.5,
+      "median": 11,
+      "max": 12.4
+    },
+    "bytes": 6284,
+    "encodeMs": 4.2,
+    "width": 1280,
+    "height": 800
+  },
+  "windowCapture": {
+    "totalMs": {
+      "min": 3141.1,
+      "median": 3644,
+      "max": 3677.4
+    },
+    "longestBlockMs": {
+      "min": 11.3,
+      "median": 12.6,
+      "max": 13.3
+    },
+    "windows": 9,
+    "withPixels": 6,
+    "bytes": 6284,
+    "encodeMs": 4.3,
+    "width": 1280,
+    "height": 800
+  },
+  "sourceList": {
+    "totalMs": {
+      "min": 3368.2,
+      "median": 3634.2,
+      "max": 3878.3
+    },
+    "longestBlockMs": {
+      "min": 12,
+      "median": 14.8,
+      "max": 21.6
+    },
+    "sources": 10
+  },
+  "display": {
+    "x": 0,
+    "y": 0,
+    "width": 1280,
+    "height": 800,
+    "scaleFactor": 1.5
+  },
+  "note": "Rerun on 2026-12-12 with the committed probe while the desktop was locked: protection check marked invalid, timings include the lock screen."
+}

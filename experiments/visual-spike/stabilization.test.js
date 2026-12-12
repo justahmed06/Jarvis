@@ -7,7 +7,8 @@ const captureSource = readFileSync(new URL('../../src/desktop/renderer/capture.w
 
 function captureFixture() {
   const packets = [];
-  const port = { postMessage: message => packets.push({ ...message }) };
+  // Mute and Stop loss reports are covered in src/test/microphone-accounting.test.ts.
+  const port = { postMessage: message => { if (message.samples) packets.push({ ...message }); } };
   let Processor;
   runInNewContext(captureSource, {
     AudioWorkletProcessor: class { port = port; },
@@ -40,17 +41,24 @@ describe('Strike 1 timing', () => {
     expect(pacer.accept(260, IDLE_PERIOD)).toBe(true);
   });
 
-  it.each([5, 46])('accounts for %i capture frames while an acknowledgement is withheld', count => {
+  it.each([5, 6, 11, 46, 52])('accounts for %i capture frames while an acknowledgement is withheld', count => {
     const capture = captureFixture();
     capture.frame();
     expect(capture.packets.map(packet => packet.dropped)).toEqual([0]);
     for (let i = 0; i < count; i++) capture.frame();
     expect(capture.packets).toHaveLength(1);
+    // Account for every frame, including overflow of exactly 5 and 46.
+    const buffered = Math.min(6, count);
+    const lost = count - buffered;
+    for (let i = 0; i < buffered; i++) {
+      capture.acknowledge();
+      expect(capture.packets).toHaveLength(i + 2);
+      expect(capture.packets.at(-1).dropped).toBe(lost);
+    }
+    expect(capture.packets.length - 1 + lost).toBe(count);
     capture.acknowledge();
     capture.frame();
-    expect(capture.packets.map(packet => packet.dropped)).toEqual([0, count]);
-    capture.acknowledge();
-    capture.frame();
-    expect(capture.packets.map(packet => packet.dropped)).toEqual([0, count, count]);
+    expect(capture.packets).toHaveLength(buffered + 2);
+    expect(capture.packets.at(-1).dropped).toBe(lost);
   });
 });

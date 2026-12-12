@@ -1,4 +1,4 @@
-import { app, BaseWindow, BrowserWindow, ipcMain, protocol, screen, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { app, BaseWindow, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, protocol, screen, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readLiveConfig } from './live-config.cjs';
@@ -8,6 +8,8 @@ import { WindowPresentation } from './presentation.cjs';
 import type { CockpitSnapshot, Presentation } from './session-status.cjs';
 import { defaultPreferences, panelStatus, personalityInstruction, preferencePatch, PreferenceStore } from './preferences.cjs';
 import type { PanelStatus, Preferences } from './preference-types.js';
+import { configureWindowsCapture, WindowProtection } from './window-protection.cjs';
+import { VISION_TOKEN, VisionController } from './vision.cjs';
 
 const settingsUrl = 'jarvis://desktop/settings.html';
 const scheme = 'jarvis';
@@ -17,6 +19,7 @@ const rendererDir = path.join(__dirname, '../desktop-renderer');
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 app.enableSandbox();
+configureWindowsCapture(app.commandLine);
 protocol.registerSchemesAsPrivileged([
   { scheme, privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
@@ -59,7 +62,8 @@ async function start(): Promise<void> {
   let reported: PanelStatus = { microphones: [] };
   function snapshot(): CockpitSnapshot {
     return { revision, mode: presentation.mode, expanded: presentation.expanded, pinned: presentation.pinned, visible,
-      voice: voice.snapshot(), micReady, preferences: preferences.current, preferenceWarning: preferences.warning, panelVisible, transcribing };
+      voice: voice.snapshot(), micReady, preferences: preferences.current, preferenceWarning: preferences.warning, panelVisible, transcribing,
+      vision: vision.status };
   }
   function publish() {
     revision++;
@@ -75,9 +79,36 @@ async function start(): Promise<void> {
     if (contents && !contents.isDestroyed() && contents.getURL() === home) contents.send('voice:event', event);
     if (event.type === 'status') {
       if (event.status.provider !== 'live') micReady = false;
+      vision.setSession(event.status.provider === 'live' ? event.status.id : 0);
       publish();
     }
   });
+  const ownWindows = () => [command, companion, panel].filter((window): window is BaseWindow => !!window && !window.isDestroyed());
+  const protection = new WindowProtection();
+  const vision = new VisionController({
+    listSources: options => desktopCapturer.getSources({ ...options, fetchWindowIcons: false }),
+    excludedIds: () => ownWindows().map(window => window.getMediaSourceId()),
+    protect: enabled => enabled ? protection.enable(ownWindows()) : protection.restore(),
+    // The Windows compositor applies affinity asynchronously. Match the G1
+    // pixel probe and avoid creating visible windows during this interval.
+    settle: () => new Promise(resolve => setTimeout(resolve, 300)),
+    yieldToVoice: () => new Promise(resolve => setTimeout(resolve, 1)),
+    send: jpeg => {
+      const result = voice.shareImage(voice.snapshot().id, jpeg);
+      if (!result) throw new Error('Voice session unavailable');
+      if (result === 'rate-limited') return result;
+    },
+    changed: () => publish(),
+  });
+  const locked = () => vision.setLocked(true);
+  const unlocked = () => vision.setLocked(false);
+  powerMonitor.on('lock-screen', locked);
+  powerMonitor.on('unlock-screen', unlocked);
+  const checkDesktop = () => {
+    const state = powerMonitor.getSystemIdleState(1);
+    if (state === 'locked' || state === 'unknown') locked();
+  };
+  checkDesktop();
   const canUseMicrophone = (contents: Electron.WebContents | null, topFrame: boolean, url?: string) =>
     voice.canCapture() && topFrame && contents === primary && url === home;
 
@@ -116,7 +147,7 @@ async function start(): Promise<void> {
     publish();
   }
   const handle = <Args extends unknown[]>(
-    channel: string, validate: (args: unknown[]) => args is Args, run: (...args: Args) => void | Promise<void>,
+    channel: string, validate: (args: unknown[]) => args is Args, run: (...args: Args) => unknown,
   ) => {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
       assertSender(event);
@@ -173,6 +204,7 @@ async function start(): Promise<void> {
   handle('cockpit:presentation', (args): args is [Presentation] =>
     args.length === 1 && (args[0] === 'companion' || args[0] === 'command'), (mode) => {
     if (presentation.mode !== mode) {
+      if (mode === 'companion') vision.leaveCommand();
       presentation.switchTo(mode);
       visible = presentation.window.isVisible() && !presentation.window.isMinimized();
       publish();
@@ -194,6 +226,7 @@ async function start(): Promise<void> {
   });
   handle('cockpit:settings', noArgs, async () => {
     if (panel) { if (panel.isMinimized()) panel.restore(); panel.focus(); return; }
+    if (protection.active) throw new Error('Wait for screen capture to finish');
     const window = createWindow('Jarvis Control Panel', 'settings-preload.cjs', 600, 735);
     panel = window;
     const updatePanelVisibility = (next: boolean) => {
@@ -215,6 +248,22 @@ async function start(): Promise<void> {
       if (!window.isDestroyed()) { window.destroy(); throw new Error('Control Panel unavailable'); }
     }
   });
+  const isToken = (args: unknown[]): args is [string] => args.length === 1 && typeof args[0] === 'string' && VISION_TOKEN.test(args[0]);
+  function checkCommand() {
+    checkDesktop();
+    if (presentation.mode !== 'command' || !visible) throw new Error('Vision request denied');
+  }
+  handle('vision:list', noArgs, () => { checkCommand(); return vision.list(); });
+  handle('vision:capture', isToken, token => { checkCommand(); return vision.capture(token); });
+  handle('vision:ready', oneId, revision => { checkCommand(); return vision.previewReady(revision); });
+  handle('vision:share', (args): args is [number, string] =>
+    args.length === 2 && isId(args[0]) && typeof args[1] === 'string' && VISION_TOKEN.test(args[1]),
+    (revision, grant) => { checkCommand(); vision.share(revision, grant); });
+  handle('vision:cancel', noArgs, () => vision.cancel());
+  handle('vision:clear', noArgs, () => vision.clear());
+  handle('vision:preview', oneId, revision => { checkCommand(); return vision.preview(revision); });
+  // Revocation only: the sidebar closed, so outstanding preview grants and pickers end.
+  handle('vision:conceal', noArgs, () => vision.leaveCommand());
   handle('voice:start', noArgs, () => {
     const provider = voice.snapshot().provider;
     if (provider === 'connecting' || provider === 'live') return;
@@ -272,6 +321,7 @@ async function start(): Promise<void> {
     const setVisibility = (next: boolean) => {
       if (presentation.window === window && visible !== next) {
         visible = next;
+        if (!next) vision.leaveCommand();
         publish();
       }
     };
@@ -289,6 +339,8 @@ async function start(): Promise<void> {
   function shutdown() {
     if (!primary) return;
     primary = null;
+    powerMonitor.removeListener('lock-screen', locked);
+    powerMonitor.removeListener('unlock-screen', unlocked);
     screen.removeListener('display-removed', presentation.recoverPosition);
     screen.removeListener('display-metrics-changed', presentation.recoverPosition);
     voice.stop();

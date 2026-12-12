@@ -23,8 +23,11 @@ export function useVoiceController() {
   function release() {
     const run = current.current;
     current.current = undefined;
-    if (run) setDiagnostics(run.audio.diagnostics());
-    run?.audio.close();
+    if (run) {
+      setDiagnostics(run.audio.diagnostics());
+      // The final worklet report can add losses queued at Stop. Show them unless a new run started.
+      void run.audio.close().then(() => { if (!current.current) setDiagnostics(run.audio.diagnostics()); });
+    }
     setCaption('');
     setProcessing(false);
     setVisualRevision(previous => previous + 1);
@@ -102,7 +105,7 @@ export function useVoiceController() {
       unsubscribe();
       const run = current.current;
       current.current = undefined;
-      run?.audio.close();
+      void run?.audio.close();
       if (run) void bridge.stopVoice().catch(() => {});
     };
   }, [bridge]);
