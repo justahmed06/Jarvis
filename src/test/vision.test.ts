@@ -417,3 +417,23 @@ it('invalidates a picker or review grant when leaving Command Center', async () 
   expect(() => vision.share(revision, grant)).toThrow();
   expect(vision.status.state).toBe('review');
 });
+
+it('revokes an issued grant when Live Context is concealed, for the old and the fresh revision', async () => {
+  const { vision, sent } = fixture();
+  await vision.capture((await vision.list())[0].token);
+  const { revision } = vision.status;
+  vision.preview(revision);
+  const grant = vision.previewReady(revision);
+  vision.leaveCommand();
+  const fresh = vision.status.revision;
+  expect(vision.status.state).toBe('review');
+  expect(fresh).toBeGreaterThan(revision);
+  expect(() => vision.share(revision, grant)).toThrow('denied');
+  expect(() => vision.share(fresh, grant)).toThrow('denied');
+  expect(() => vision.previewReady(fresh)).toThrow('denied');
+  vision.preview(fresh);
+  const reopened = vision.previewReady(fresh);
+  expect(reopened).not.toBe(grant);
+  vision.share(fresh, reopened);
+  expect(sent).toHaveLength(1);
+});

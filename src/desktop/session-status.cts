@@ -71,7 +71,8 @@ export interface JarvisDesktop extends CockpitReader {
   stopVoice(): Promise<void>;
   muteVoice(id: number, muted: boolean): Promise<void>;
   interruptVoice(id: number): Promise<void>;
-  sendVoiceAudio(id: number, pcm: Uint8Array): Promise<void>;
+  /** Resolves true when main handed the frame to the provider. */
+  sendVoiceAudio(id: number, pcm: Uint8Array): Promise<boolean>;
   onVoiceEvent(listener: (event: VoiceEvent) => void): () => void;
   listVisionSources(): Promise<VisionSource[]>;
   captureVision(token: string): Promise<void>;
@@ -80,6 +81,8 @@ export interface JarvisDesktop extends CockpitReader {
   cancelVision(): Promise<void>;
   clearVision(): Promise<void>;
   getVisionPreview(revision: number): Promise<string | null>;
+  /** Revokes any preview grant and closes a picker when Live Context is hidden. */
+  concealVision(): Promise<void>;
 }
 
 export interface JarvisSettings extends CockpitReader {

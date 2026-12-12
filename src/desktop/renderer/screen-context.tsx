@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScreenShare } from 'lucide-react';
 import type { JarvisDesktop, VisionSource, VisionStatus } from '../session-status.cjs';
 
@@ -6,6 +6,46 @@ export const VISION_DISCLOSURE = 'Clear removes the copy Jarvis holds. It does n
   + 'and Gemini may still recall this image until you Stop or Reconnect.';
 
 type Props = { bridge?: JarvisDesktop; vision?: VisionStatus; connected: boolean };
+
+/**
+ * Draws a JPEG data URL into a canvas. Captures never become image elements:
+ * Chromium parks the encoded bytes of unused images in a per-renderer temporary
+ * file, which would put screen pixels on disk (AC7). A decoded ImageBitmap is
+ * drawn once and closed; the canvas holds pixels only in memory.
+ */
+function CaptureCanvas({ src, label, className, onReady, onError }: {
+  src: string; label: string; className?: string;
+  onReady?: (canvas: HTMLCanvasElement) => void; onError?: () => void;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const callbacks = useRef({ onReady, onError });
+  callbacks.current = { onReady, onError };
+  useEffect(() => {
+    let live = true;
+    let bitmap: ImageBitmap | undefined;
+    void (async () => {
+      try {
+        const binary = atob(src.slice(src.indexOf(',') + 1));
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+        const canvas = ref.current;
+        if (!live || !canvas) return;
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
+        callbacks.current.onReady?.(canvas);
+      } catch {
+        if (live) callbacks.current.onError?.();
+      } finally {
+        bitmap?.close();
+      }
+    })();
+    return () => { live = false; };
+  }, [src]);
+  return label ? <canvas ref={ref} className={className} role="img" aria-label={label}/>
+    : <canvas ref={ref} className={className} aria-hidden="true"/>;
+}
 
 // Keyed by revision. A remount, replacement or retry starts without a grant.
 function ReviewedImage({ bridge, vision, connected }: Required<Props>) {
@@ -25,20 +65,20 @@ function ReviewedImage({ bridge, vision, connected }: Required<Props>) {
     return () => { current = false; };
   }, [bridge, revision, attempt, review]);
 
-  async function loaded(image: HTMLImageElement) {
+  // Share is enabled only after the reviewed pixels were decoded and drawn.
+  async function drawn(canvas: HTMLCanvasElement) {
     if (!review) return;
     try {
-      await image.decode();
-      if (!image.isConnected || !image.naturalWidth) return;
+      if (!canvas.isConnected || !canvas.width) return;
       const authorization = await bridge.visionPreviewReady(revision);
-      if (image.isConnected) setGrant(authorization);
-    } catch { if (image.isConnected) setFailed(true); }
+      if (canvas.isConnected) setGrant(authorization);
+    } catch { if (canvas.isConnected) setFailed(true); }
   }
 
   return <>
     {url && !failed && <figure className="vision-preview">
-      <img src={url} draggable={false} onLoad={event => void loaded(event.currentTarget)}
-        onError={() => setFailed(true)} alt={(review ? 'Capture awaiting review: ' : 'Image shared with Gemini: ') + vision.source?.name}/>
+      <CaptureCanvas src={url} onReady={canvas => void drawn(canvas)} onError={() => setFailed(true)}
+        label={(review ? 'Capture awaiting review: ' : 'Image shared with Gemini: ') + vision.source?.name}/>
       <figcaption>{vision.width}×{vision.height} · {kilobytes(vision.bytes)} KB</figcaption>
     </figure>}
     {failed && <p role="alert">Preview unavailable. <button className="action" onClick={() => {
@@ -80,6 +120,12 @@ export function ScreenContextCard({ bridge, vision, connected, visible }: Props 
 
   const state = vision?.state ?? 'idle';
   useEffect(() => { if (state !== 'choosing') setSources(undefined); }, [state]);
+  // Hiding Live Context unmounts the preview, so main must also forget any grant
+  // it issued for that preview and close an open picker. Reopening fetches anew.
+  const pending = state === 'review' || state === 'choosing';
+  useEffect(() => {
+    if (!visible && pending) void bridge?.concealVision().catch(() => {});
+  }, [bridge, visible, pending]);
   const request = (action?: () => Promise<unknown>) => {
     setProblem('');
     void action?.().catch(() => setProblem('Jarvis could not complete that screen request. Try again.'));
@@ -99,7 +145,7 @@ export function ScreenContextCard({ bridge, vision, connected, visible }: Props 
       {sources.map(source => <li key={source.token}>
         <button className="vision-source" aria-label={`Capture ${source.kind}: ${source.name}`}
           onClick={() => request(() => bridge!.captureVision(source.token))}>
-          {source.thumbnail ? <img src={source.thumbnail} alt=""/> : <span className="vision-thumb-missing" aria-hidden="true"/>}
+          {source.thumbnail ? <CaptureCanvas src={source.thumbnail} label="" className="vision-thumb"/> : <span className="vision-thumb-missing" aria-hidden="true"/>}
           <span className="vision-source-name">{source.name}</span>
           <small>{source.kind === 'screen' ? 'Screen' : 'Window'}</small>
         </button>

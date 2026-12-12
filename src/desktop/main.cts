@@ -16,7 +16,7 @@ const scheme = 'jarvis';
 const home = 'jarvis://desktop/index.html';
 const partition = 'persist:jarvis-desktop';
 const rendererDir = path.join(__dirname, '../desktop-renderer');
-const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+const csp = "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 app.enableSandbox();
 configureWindowsCapture(app.commandLine);
@@ -262,6 +262,8 @@ async function start(): Promise<void> {
   handle('vision:cancel', noArgs, () => vision.cancel());
   handle('vision:clear', noArgs, () => vision.clear());
   handle('vision:preview', oneId, revision => { checkCommand(); return vision.preview(revision); });
+  // Revocation only: the sidebar closed, so outstanding preview grants and pickers end.
+  handle('vision:conceal', noArgs, () => vision.leaveCommand());
   handle('voice:start', noArgs, () => {
     const provider = voice.snapshot().provider;
     if (provider === 'connecting' || provider === 'live') return;

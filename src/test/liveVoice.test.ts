@@ -261,6 +261,30 @@ it('encodes bounded signed PCM in little-endian order and decodes samples from a
   expect([...output]).toEqual([-0.5, 0, 16383 / 32768]);
 });
 
+describe('Main-process microphone acceptance', () => {
+  it('returns whether each frame reached the provider so rejections are counted', async () => {
+    vi.useFakeTimers();
+    const { session, acknowledge, transport } = fixture();
+    session.start();
+    const { id } = session.snapshot();
+    const pcm = new Uint8Array(CAPTURE_BYTES);
+    expect(session.sendAudio(id, pcm)).toBe(false);
+    acknowledge();
+    await vi.advanceTimersByTimeAsync(40);
+    expect(session.sendAudio(id + 1, pcm)).toBe(false);
+    expect(session.sendAudio(id, new Uint8Array(2))).toBe(false);
+    expect(session.sendAudio(id, pcm)).toBe(true);
+    session.mute(id, true);
+    expect(session.sendAudio(id, pcm)).toBe(false);
+    session.mute(id, false);
+    await vi.advanceTimersByTimeAsync(400);
+    const results = Array.from({ length: 20 }, () => session.sendAudio(id, pcm));
+    expect(results.filter(Boolean).length).toBeLessThan(20);
+    const audioCalls = transport.sendRealtimeInput.mock.calls.filter(([input]) => (input as { audio?: unknown }).audio).length;
+    expect(results.filter(Boolean).length).toBe(audioCalls - 1);
+  });
+});
+
 describe('Gemini Live screen images', () => {
   const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
 

@@ -25,13 +25,15 @@ See the [corrective review matrix](VISION-REMEDIATION.md) for current gates and 
   - **Input checks.** Malformed tokens, extra arguments, wrong types and stale revisions are rejected, and so are calls from another window.
   - **Source list.** It never offers a Jarvis window.
   - **Window capture.** A known-colour fixture window is captured through the picker, and the preview's centre pixel is checked.
-  - **Previews.** They render under the CSP.
+  - **Previews.** They are drawn into canvases. The card contains no image elements, and the CSP allows no `img-src`.
   - **Discard and Cancel.** They send nothing.
   - **Review state.** It survives Command Center ↔ Companion moves.
   - **Share during playback.** Sharing during a 400-buffer paced reply sends exactly one bounded JPEG frame, with zero scheduled playback gaps. Microphone frames keep flowing, and the voice id, renderer process, capture stream and provider connection stay the same.
   - **Clear and Stop.** Interruption keeps the shared context. Clear removes the local copy and Stop discards it.
   - **Content protection.** It is off again after a full-screen capture.
-  - **Storage.** No image file is written to the profile.
+  - **Grants.** A grant issued before a presentation move or before closing Live Context is refused for both the old and the fresh revision.
+  - **Microphone accounting.** Sequence numbers stay contiguous during capture and sharing, with no flushed, suppressed or rejected frames. Mute reports totals without a further frame. After Stop, captured = delivered + overflow + flushed and sent = frames at the transport, exactly.
+  - **Storage (AC7).** During Vision and after Stop, no image file appears in the profile, and no file modified in the temp folder holds bytes of any captured or shared JPEG.
 
 ## Physical acceptance (owner, reference laptop)
 
@@ -63,7 +65,7 @@ Use a real microphone and speakers. Show only content you are comfortable sendin
 10. Repeat steps 1–3 on a second monitor and with a window at a different scale, if available.
 11. Lock the screen during a pending capture, or capture a minimized or DRM window.
    - Expected on lock: pending selection and preview disappear, nothing is sent and unlocking requires fresh selection. Test a protected or minimized source separately. Missing or blank pixels must not be shared.
-12. Press Stop, then look at the panel and the profile folder.
+12. Press Stop, then look at the panel, the profile folder and `%TEMP%` for files written during the session.
    - Expected: the panel shows no screen context.
    - Expected: the profile folder holds no images.
 

@@ -235,4 +235,14 @@ describe('Cockpit preferences', () => {
     }
     expect(panelStatus.safeParse({ microphones: [], pcm: [0] }).success).toBe(false);
   });
+
+  it('accepts microphone loss accounting in panel diagnostics and rejects invalid counts', () => {
+    const diagnostic = { queuedMs: 0, peakQueuedMs: 0, peakReservedBytes: 0, reservedBytes: 0, underruns: 0, longestGapMs: 0,
+      queuedUnderruns: 0, lateAudioUnderruns: 0, droppedChunks: 0, droppedMicFrames: 2, overflowTurns: 0, manualInterruptions: 0,
+      capturedMicFrames: 40, sentMicFrames: 30, rejectedMicFrames: 1, suppressedMicFrames: 1, flushedMicFrames: 6 };
+    expect(panelStatus.safeParse({ microphones: [], diagnostic }).success).toBe(true);
+    expect(panelStatus.safeParse({ microphones: [], diagnostic: { ...diagnostic, rejectedMicFrames: -1 } }).success).toBe(false);
+    const { flushedMicFrames: _omitted, ...missing } = diagnostic;
+    expect(panelStatus.safeParse({ microphones: [], diagnostic: missing }).success).toBe(false);
+  });
 });

@@ -164,18 +164,21 @@ export class LiveVoiceSession {
     }
   }
 
-  sendAudio(id: number, pcm: Uint8Array) {
+  /** Returns true only when the frame was handed to the provider, so the renderer can count rejections. */
+  sendAudio(id: number, pcm: Uint8Array): boolean {
     const run = this.run;
-    if (!run?.session || id !== this.status.id || !this.canCapture() || pcm.byteLength !== CAPTURE_BYTES) return;
+    if (!run?.session || id !== this.status.id || !this.canCapture() || pcm.byteLength !== CAPTURE_BYTES) return false;
     const now = performance.now();
     run.inputBudget = Math.min(8, run.inputBudget + (now - run.lastInput) / 40);
     run.lastInput = now;
-    if (run.inputBudget < 1) return;
+    if (run.inputBudget < 1) return false;
     run.inputBudget -= 1;
     try {
       run.session.sendRealtimeInput({ audio: { data: Buffer.from(pcm).toString('base64'), mimeType: 'audio/pcm;rate=16000' } });
+      return true;
     } catch {
       this.fail(run, 'Audio transmission failed. Start again after checking the network.');
+      return false;
     }
   }
 

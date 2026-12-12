@@ -5,7 +5,8 @@ import { expect, it } from 'vitest';
 function microphone() {
   const output: { samples: Float32Array; dropped: number; epoch: number }[] = [];
   const port = {
-    postMessage: (frame: typeof output[number]) => output.push(structuredClone(frame)),
+    // Mute and Stop reports are covered in microphone-accounting.test.ts. Keep audio frames here.
+    postMessage: (frame: typeof output[number]) => { if (frame.samples) output.push(structuredClone(frame)); },
     onmessage: (_: { data: unknown }) => {},
   };
   let processor!: { process(input: Float32Array[][]): void };
@@ -52,4 +53,13 @@ it('bounds backpressure, reports overflow and flushes queued speech on mute', ()
 
 it('does not include personal window titles in smoke failure output', () => {
   expect(readFileSync('scripts/desktop-smoke.cjs', 'utf8')).not.toContain('offered.join(');
+});
+
+it('never hands captured JPEGs to Blink image resources, which park encoded bytes in a temp file', () => {
+  // Chromium writes unused <img> encoded data to a per-renderer temporary file
+  // (ParkableImage disk parking). Captures are decoded straight into canvases.
+  const card = readFileSync('src/desktop/renderer/screen-context.tsx', 'utf8');
+  expect(card).not.toMatch(/<img\b/);
+  expect(card).toContain('createImageBitmap');
+  expect(readFileSync('src/desktop/main.cts', 'utf8')).not.toContain('img-src');
 });

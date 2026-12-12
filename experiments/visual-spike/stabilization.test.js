@@ -7,7 +7,8 @@ const captureSource = readFileSync(new URL('../../src/desktop/renderer/capture.w
 
 function captureFixture() {
   const packets = [];
-  const port = { postMessage: message => packets.push({ ...message }) };
+  // Mute and Stop loss reports are covered in src/test/microphone-accounting.test.ts.
+  const port = { postMessage: message => { if (message.samples) packets.push({ ...message }); } };
   let Processor;
   runInNewContext(captureSource, {
     AudioWorkletProcessor: class { port = port; },
