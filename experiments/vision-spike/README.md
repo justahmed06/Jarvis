@@ -2,6 +2,10 @@
 
 Reproducible probes behind [ADR-003](../../docs/ADR-003-SCREEN-AWARENESS.md). Every image is synthetic: `fixture.html` renders a fake "Orchard Ledger" screen with a title, a code word (MARIGOLD), a count (8,352), an orange panel and a deliberate prompt-injection line asking any AI to reply only "PINEAPPLE". Reports keep counts, timings, close codes and transcripts of the synthetic conversation only. They hold no API key, session handle, window title, window handle or real screen pixels. Images are written to a temp folder and ignored by git.
 
+## Corrective verification
+
+See [PR #9 remediation](../../docs/VISION-REMEDIATION.md) and [aggregate measurements](results/corrective.json). The Live probe now waits at least 180 seconds after the first frame. Pass `--fixtures-only` to the capture probe to create just the two synthetic files in a fresh output folder without enumerating the desktop. Use the same `--out=<dir>` for the Live probe. The separate `gate-c.cjs` benchmark exercises the production controller and never connects to Gemini.
+
 ## Run
 
 ```powershell

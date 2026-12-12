@@ -1,3 +1,13 @@
+// Electron 45 probes DirectX synchronously in desktopCapturer, even for a
+// small picker thumbnail. Use Chromium's built-in Windows fallback. This is
+// version-sensitive: rerun gate-c.cjs on Electron upgrades (ADR-003).
+export function configureWindowsCapture(commandLine: Pick<Electron.CommandLine, 'getSwitchValue' | 'appendSwitch'>) {
+  if (process.platform !== 'win32') return;
+  const disabled = new Set(commandLine.getSwitchValue('disable-features').split(',').filter(Boolean));
+  disabled.add('DirectXCapturer');
+  commandLine.appendSwitch('disable-features', [...disabled].join(','));
+}
+
 interface ProtectedWindow {
   isDestroyed(): boolean;
   isContentProtected(): boolean;

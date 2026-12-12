@@ -8,7 +8,7 @@ import { WindowPresentation } from './presentation.cjs';
 import type { CockpitSnapshot, Presentation } from './session-status.cjs';
 import { defaultPreferences, panelStatus, personalityInstruction, preferencePatch, PreferenceStore } from './preferences.cjs';
 import type { PanelStatus, Preferences } from './preference-types.js';
-import { WindowProtection } from './window-protection.cjs';
+import { configureWindowsCapture, WindowProtection } from './window-protection.cjs';
 import { VISION_TOKEN, VisionController } from './vision.cjs';
 
 const settingsUrl = 'jarvis://desktop/settings.html';
@@ -19,6 +19,7 @@ const rendererDir = path.join(__dirname, '../desktop-renderer');
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 app.enableSandbox();
+configureWindowsCapture(app.commandLine);
 protocol.registerSchemesAsPrivileged([
   { scheme, privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
