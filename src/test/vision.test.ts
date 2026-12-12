@@ -1,3 +1,4 @@
+import { WindowProtection } from '../desktop/window-protection.cjs';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -34,14 +35,20 @@ const defaultSources = (): CaptureSource[] => [
   { id: 'unexpected:1', name: 'Unknown kind', thumbnail: image() },
 ];
 
-function fixture(sources: () => CaptureSource[] = defaultSources) {
+function approve(vision: VisionController) {
+  const { revision } = vision.status;
+  vision.preview(revision);
+  vision.share(revision, vision.previewReady(revision));
+}
+
+function fixture(sources: () => CaptureSource[] = defaultSources, excludedIds = () => ['window:7:0']) {
   let clock = 1_000;
   const sent: Buffer[] = [];
   const protect = vi.fn();
   const changed = vi.fn();
   const listSources = vi.fn<ListSources>(async ({ types }) => sources().filter(source => types.some(type => source.id.startsWith(type + ':'))));
   const send = vi.fn((jpeg: Buffer) => { sent.push(jpeg); });
-  const vision = new VisionController({ listSources, excludedIds: () => ['window:7:0'], protect, send, changed, now: () => clock });
+  const vision = new VisionController({ listSources, excludedIds, protect, send, changed, now: () => clock });
   vision.setSession(3);
   return { vision, sent, send, protect, changed, listSources, advance: (ms: number) => { clock += ms; } };
 }
@@ -55,7 +62,7 @@ describe('Explicit screen capture', () => {
     await expect(vision.list()).rejects.toThrow('Start voice');
     vision.setSession(3);
     const sources = await vision.list();
-    expect(listSources).toHaveBeenCalledWith({ types: ['screen', 'window'], thumbnailSize: VISION_LIMITS.thumbnail });
+    expect(listSources).toHaveBeenCalledWith({ types: ['screen'], thumbnailSize: VISION_LIMITS.thumbnail });
     expect(sources.map(({ name, kind }) => ({ name, kind }))).toEqual([
       { name: 'Screen 1', kind: 'screen' },
       { name: 'Editor — notes.txt', kind: 'window' },
@@ -80,13 +87,13 @@ describe('Explicit screen capture', () => {
     expect(sent).toHaveLength(0);
     expect(vision.preview(review.revision)).toMatch(/^data:image\/jpeg;base64,\/9g/);
     expect(vision.preview(review.revision - 1)).toBeNull();
-    expect(() => vision.share(review.revision - 1)).toThrow('denied');
-    vision.share(review.revision);
+    expect(() => vision.share(review.revision - 1, randomUUID())).toThrow('denied');
+    approve(vision);
     expect(sent).toHaveLength(1);
     expect(sent[0].subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
     expect(vision.status).toMatchObject({ state: 'shared', source: { name: 'Screen 1' }, width: 1280, height: 720 });
     expect(vision.preview(vision.status.revision)).toMatch(/^data:image\/jpeg/);
-    expect(() => vision.share(vision.status.revision)).toThrow('denied');
+    expect(() => vision.share(vision.status.revision, randomUUID())).toThrow('denied');
     expect(sent).toHaveLength(1);
   });
 
@@ -120,7 +127,7 @@ describe('Explicit screen capture', () => {
 
     const [third] = await vision.list();
     await vision.capture(third.token);
-    vision.share(vision.status.revision);
+    approve(vision);
     const shared = vision.status;
     const [replacement] = await vision.list();
     listSources.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
@@ -134,13 +141,16 @@ describe('Explicit screen capture', () => {
   });
 
   it('times out slow source listing and capture without leaving Jarvis protected', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { vision, listSources, protect } = fixture();
-    listSources.mockImplementationOnce(() => new Promise(() => {}));
+    let drained!: () => void;
+    listSources.mockImplementationOnce(() => new Promise(resolve => { drained = () => resolve([]); }));
     const listing = vision.list();
     const rejected = expect(listing).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(VISION_LIMITS.timeoutMs);
     await rejected;
+    drained();
+    await vi.advanceTimersByTimeAsync(0);
     expect(vision.status).toMatchObject({ state: 'idle', message: expect.stringContaining('could not list') });
 
     const [screen] = await vision.list();
@@ -163,9 +173,9 @@ describe('Explicit screen capture', () => {
       return vision.status.message;
     };
     expect(await capture(1, [])).toContain('no longer available');
-    expect(await capture(1, [{ id: 'window:42:0', name: 'Editor', thumbnail: image({ empty: true }) }])).toContain('no image');
-    expect(await capture(1, [{ id: 'window:42:0', name: 'Editor', thumbnail: image({ color: [3, 2, 1] }) }])).toContain('blank');
-    expect(await capture(1, [{ id: 'window:42:0', name: 'Editor', thumbnail: image({ width: 40, height: 400 }) }])).toContain('too small');
+    expect(await capture(1, [{ id: 'window:42:0', name: defaultSources()[1].name, thumbnail: image({ empty: true }) }])).toContain('no image');
+    expect(await capture(1, [{ id: 'window:42:0', name: defaultSources()[1].name, thumbnail: image({ color: [3, 2, 1] }) }])).toContain('blank');
+    expect(await capture(1, [{ id: 'window:42:0', name: defaultSources()[1].name, thumbnail: image({ width: 40, height: 400 }) }])).toContain('too small');
     expect(vision.status.state).toBe('idle');
   });
 
@@ -174,7 +184,7 @@ describe('Explicit screen capture', () => {
     send.mockImplementation(() => { throw new Error('Voice session unavailable'); });
     const [screen] = await vision.list();
     await vision.capture(screen.token);
-    vision.share(vision.status.revision);
+    approve(vision);
     expect(vision.status).toMatchObject({ state: 'idle', message: expect.stringContaining('could not send the image') });
     expect(vision.preview(vision.status.revision)).toBeNull();
   });
@@ -183,7 +193,7 @@ describe('Explicit screen capture', () => {
     const { vision, sent } = fixture();
     const [screen] = await vision.list();
     await vision.capture(screen.token);
-    vision.share(vision.status.revision);
+    approve(vision);
     vision.clear();
     expect(vision.status).toMatchObject({ state: 'idle' });
     expect(vision.status.source).toBeUndefined();
@@ -194,7 +204,7 @@ describe('Explicit screen capture', () => {
     const review = vision.status.revision;
     vision.setSession(0);
     expect(vision.status).toMatchObject({ state: 'idle' });
-    expect(() => vision.share(review)).toThrow('denied');
+    expect(() => vision.share(review, randomUUID())).toThrow('denied');
     vision.setSession(4);
     await expect(vision.capture(next.token)).rejects.toThrow('denied');
     expect(sent).toHaveLength(1);
@@ -231,4 +241,179 @@ describe('Capture encoding', () => {
     expect(VISION_TOKEN.test(randomUUID())).toBe(true);
     for (const token of ['', 'window:42:0', randomUUID().toUpperCase(), randomUUID() + ' ']) expect(VISION_TOKEN.test(token)).toBe(false);
   });
+});
+
+describe('Review and native operation boundaries', () => {
+  it('denies sharing without the loaded revision, rejects forged grants and consumes a grant once', async () => {
+    const { vision, sent } = fixture();
+    await vision.capture((await vision.list())[0].token);
+    const { revision } = vision.status;
+    expect(() => vision.share(revision, randomUUID())).toThrow();
+    expect(() => vision.previewReady(revision)).toThrow();
+    vision.preview(revision);
+    expect(() => vision.previewReady(revision - 1)).toThrow();
+    const first = vision.previewReady(revision);
+    vision.preview(revision);
+    expect(() => vision.share(revision, first)).toThrow();
+    const second = vision.previewReady(revision);
+    vision.share(revision, second);
+    expect(() => vision.share(revision, second)).toThrow();
+    expect(sent).toHaveLength(1);
+  });
+
+  it.each(['cancel', 'timeout', 'restart'])('drains the real native request before retry after %s', async action => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { vision, listSources, sent } = fixture();
+    const [, editor] = await vision.list();
+    let release!: (sources: CaptureSource[]) => void;
+    const outstanding = new Promise<CaptureSource[]>(resolve => { release = resolve; });
+    listSources.mockImplementation(options => options.thumbnailSize.width !== 320 ? outstanding : Promise.resolve(defaultSources().filter(source => source.id.startsWith(options.types[0] + ':'))));
+    const old = vision.capture(editor.token);
+    if (action === 'timeout') await vi.advanceTimersByTimeAsync(5001);
+    else if (action === 'restart') { vision.setSession(0); vision.setSession(4); }
+    else vision.cancel();
+    await expect(vision.list()).rejects.toThrow(/busy/i);
+    expect(listSources).toHaveBeenCalledTimes(3);
+    release(defaultSources());
+    await old;
+    expect(vision.status.state).toBe('idle');
+    expect(sent).toHaveLength(0);
+    await expect(vision.list()).resolves.toHaveLength(2);
+  });
+
+  it('expires offers automatically at the deadline and rejects equality even before timer delivery', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { vision, advance } = fixture();
+    const [screen] = await vision.list();
+    advance(60_000);
+    await vision.capture(screen.token);
+    expect(vision.status.state).toBe('idle');
+    await vision.list();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(vision.status).toMatchObject({ state: 'idle', message: expect.stringContaining('expired') });
+  });
+
+  it('drops replacement bytes even when returning to the previous share description', async () => {
+    const { vision } = fixture();
+    await vision.capture((await vision.list())[0].token);
+    const revision = vision.status.revision;
+    vision.preview(revision);
+    vision.share(revision, vision.previewReady(revision));
+    await vision.capture((await vision.list())[1].token);
+    vision.cancel();
+    expect(vision.status.state).toBe('shared');
+    expect(vision.preview(vision.status.revision)).toBeNull();
+  });
+
+  it('invalidates outstanding reviews and denies new requests across lock', async () => {
+    const { vision, sent } = fixture();
+    await vision.capture((await vision.list())[0].token);
+    const r = vision.status.revision;
+    vision.preview(r);
+    const grant = vision.previewReady(r);
+    vision.setLocked(true);
+    await expect(vision.list()).rejects.toThrow();
+    vision.setLocked(false);
+    expect(vision.preview(r)).toBeNull();
+    expect(() => vision.share(r, grant)).toThrow();
+    expect(sent).toHaveLength(0);
+  });
+
+  it('rechecks ownership and title at completion', async () => {
+    let excluded: string[] = [];
+    const { vision, listSources } = fixture(defaultSources, () => excluded);
+    const [, editor] = await vision.list();
+    excluded = ['window:42:0'];
+    await vision.capture(editor.token);
+    expect(vision.status.state).toBe('idle');
+    excluded = [];
+    const [, next] = await vision.list();
+    listSources.mockResolvedValueOnce([{ ...defaultSources()[1], name: 'Changed' }]);
+    await vision.capture(next.token);
+    expect(vision.status.state).toBe('idle');
+  });
+
+  it('includes synchronous native time in the deadline', async () => {
+    const { vision, listSources, advance } = fixture();
+    const [screen] = await vision.list();
+    listSources.mockImplementationOnce(async () => { advance(5001); return defaultSources(); });
+    await vision.capture(screen.token);
+    expect(vision.status).toMatchObject({ state: 'idle', message: expect.stringContaining('too long') });
+  });
+
+  it('fails closed even when protection restoration throws', async () => {
+    const { vision, protect } = fixture();
+    protect.mockImplementation((enabled: boolean) => { if (!enabled) throw Error('restore'); });
+    await vision.capture((await vision.list())[0].token);
+    expect(vision.status.state).toBe('idle');
+    expect(vision.status.message).toMatch(/protection/i);
+  });
+});
+
+it('restores every surviving host independently and retries transient failures', () => {
+  const protection = new WindowProtection();
+  const host = (initial: boolean) => {
+    let active = initial;
+    return {
+      isDestroyed: vi.fn(() => false),
+      isContentProtected: () => active,
+      setContentProtection: vi.fn((enabled: boolean) => { active = enabled; }),
+    };
+  };
+  const windows = [host(false), host(false), host(true), host(false)];
+  protection.enable(windows);
+  windows[0].setContentProtection.mockImplementationOnce(() => { throw Error('busy'); });
+  windows[3].isDestroyed.mockReturnValue(true);
+  protection.restore();
+  expect(windows.slice(0, 3).map(w => w.isContentProtected())).toEqual([false, false, true]);
+  expect(windows[0].setContentProtection).toHaveBeenCalledTimes(3);
+  expect(protection.active).toBe(false);
+});
+
+it('cancels during compositor settling before any native screen capture', async () => {
+  let resume!: () => void;
+  const protect = vi.fn();
+  const listSources = vi.fn<ListSources>(async options => defaultSources().filter(s => s.id.startsWith(options.types[0])));
+  const vision = new VisionController({
+    protect, listSources, excludedIds: () => [], send: vi.fn(), changed: vi.fn(),
+    settle: () => new Promise<void>(resolve => { resume = resolve; }),
+  });
+  vision.setSession(1);
+  const [source] = await vision.list();
+  const capture = vision.capture(source.token);
+  vision.setLocked(true);
+  resume();
+  await capture;
+  expect(listSources).toHaveBeenCalledTimes(2);
+  expect(protect.mock.calls).toEqual([[true], [false]]);
+  expect(vision.status.state).toBe('idle');
+});
+
+it('allows a fresh explicit retry after throttling but invalidates the old grant', async () => {
+  const { vision, send, sent } = fixture();
+  await vision.capture((await vision.list())[0].token);
+  const { revision } = vision.status;
+  vision.preview(revision);
+  const grant = vision.previewReady(revision);
+  send.mockImplementationOnce(() => 'rate-limited');
+  vision.share(revision, grant);
+  expect(vision.status.state).toBe('review');
+  expect(() => vision.share(revision, grant)).toThrow();
+  expect(sent).toHaveLength(0);
+  approve(vision);
+  expect(sent).toHaveLength(1);
+});
+
+it('invalidates a picker or review grant when leaving Command Center', async () => {
+  const { vision } = fixture();
+  const [screen] = await vision.list();
+  vision.leaveCommand();
+  await expect(vision.capture(screen.token)).rejects.toThrow();
+  await vision.capture((await vision.list())[0].token);
+  const { revision } = vision.status;
+  vision.preview(revision);
+  const grant = vision.previewReady(revision);
+  vision.leaveCommand();
+  expect(() => vision.share(revision, grant)).toThrow();
+  expect(vision.status.state).toBe('review');
 });

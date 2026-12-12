@@ -313,3 +313,21 @@ describe('Gemini Live screen images', () => {
     expect(session.snapshot().message).toBe('Gemini Live quota or capacity is unavailable. Check AI Studio and retry later.');
   });
 });
+
+it('limits image inputs per session without closing voice or delaying an unapproved retry', async () => {
+  vi.useFakeTimers();
+  const { session, acknowledge, transport } = fixture();
+  session.start();
+  acknowledge();
+  await Promise.resolve();
+  const { id } = session.snapshot();
+  const jpeg = Uint8Array.of(255, 216, 0, 1);
+  expect(session.shareImage(id, jpeg)).toBe(true);
+  vi.advanceTimersByTime(999);
+  expect(session.shareImage(id, jpeg)).toBe('rate-limited');
+  vi.advanceTimersByTime(1);
+  expect(transport.sendRealtimeInput).toHaveBeenCalledTimes(1);
+  expect(session.shareImage(id, jpeg)).toBe(true);
+  expect(session.snapshot().provider).toBe('live');
+  session.stop();
+});

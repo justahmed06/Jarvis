@@ -3,7 +3,7 @@ const { execFile } = require('node:child_process');
 const { mkdtempSync, readdirSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const { app, BaseWindow, BrowserWindow, ipcMain, nativeImage, webContents } = require('electron');
+const { app, BaseWindow, BrowserWindow, ipcMain, nativeImage, powerMonitor, webContents } = require('electron');
 const { monitorEventLoopDelay } = require('node:perf_hooks');
 
 const desktopBuild = path.resolve(process.env.JARVIS_SMOKE_BUILD || 'dist');
@@ -161,6 +161,7 @@ require(path.join(desktopBuild, 'desktop-main/main.cjs'));
 async function smoke() {
   await until(() => findHost('Jarvis Command Center')?.isVisible(), 'Command Center is visible');
   const window = findHost('Jarvis Command Center');
+  console.log('Windows desktop state', powerMonitor.getSystemIdleState(1));
   const contents = webContents.getAllWebContents().find(contents => contents.getURL() === origin);
   assert.equal(contents.getURL(), origin);
   assert.equal(contents.getLastWebPreferences().sandbox, true);
@@ -174,7 +175,7 @@ async function smoke() {
     'getCockpit', 'saveAppearance', 'saveMotion', 'useDefaultMicrophone', 'reportPanelStatus', 'onCockpit',
     'setPresentation', 'setCompanionExpanded', 'setCompanionPinned', 'closeCompanion', 'openSettings', 'captureReady',
     'getSessionStatus', 'startVoice', 'stopVoice', 'muteVoice', 'interruptVoice', 'sendVoiceAudio', 'onVoiceEvent',
-    'listVisionSources', 'captureVision', 'shareVision', 'cancelVision', 'clearVision', 'getVisionPreview',
+    'listVisionSources', 'captureVision', 'visionPreviewReady', 'shareVision', 'cancelVision', 'clearVision', 'getVisionPreview',
   ]);
   await until(() => contents.executeJavaScript(
     "document.querySelector('[role=alert]')?.textContent === 'Desktop status unavailable.'",
@@ -427,6 +428,8 @@ async function smokeContinuity(window, contents, checkPermission) {
     // command window. The isolated native check covers real visibility.
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     document.dispatchEvent(new Event('visibilitychange'));
+  `);
+  await contents.executeJavaScript(`
     window.captureTrace = { phases: [], losses: [], delivered: 0, dropped: 0, maxAckMs: 0 };
     const trace = window.captureTrace;
     const captureNode = AudioWorkletNode;
@@ -492,6 +495,7 @@ async function smokeContinuity(window, contents, checkPermission) {
     console.log('Single-instance smoke passed: duplicate launch exited, existing renderer and voice stream survived');
   }
   await contents.executeJavaScript('window.jarvisDesktop.startVoice()');
+  if (window.isMinimized()) window.restore();
   const checkState = state => until(() => contents.executeJavaScript(
     'document.querySelector(".orb").dataset.state === ' + JSON.stringify(state),
   ), 'voice presentation reaches ' + state);
@@ -591,6 +595,7 @@ async function smokeContinuity(window, contents, checkPermission) {
   panel.close();
   for (let i = 0; i < 5; i++) { await switchTo('command'); await switchTo('companion'); }
   await switchTo('command');
+  if (window.isMinimized()) window.restore();
   assert.deepEqual(window.getBounds(), initialBounds);
   assert.equal(contents.getOSProcessId(), rendererPid);
   assert.equal(window.contentView.children[0].webContents, contents);
@@ -607,11 +612,14 @@ async function smokeContinuity(window, contents, checkPermission) {
     console.log(study, 'post-stall audio', JSON.stringify(counters));
     assert.equal(counters['Underruns / longest'], '0 / 0 ms');
     assert.equal(counters['Overflowed turns'], '0');
-    // The worklet allows one unacknowledged 40 ms input frame. The forced
-    // 225 ms main-thread stall can drop mic frames even on the original UI.
+    // Comparison mode also supports the pre-Vision single-packet worklet.
     assert.equal(counters['Dropped playback / mic'].split(' / ')[0], '0');
   }
   if (integrated || study) {
+    // The rapid transfers above can finish before Chromium reports the
+    // restored view visible. Observe it before testing the speaking UI.
+    if (window.isMinimized()) window.restore();
+    await until(() => contents.executeJavaScript('!document.hidden'), 'restored voice UI visible');
     // Pace a sustained second reply to exercise the real controls during speech.
     const startIndex = await contents.executeJavaScript('window.fixtureStarts');
     const sustained = Array.from({length: 400}, () => parts[0]);
@@ -718,6 +726,8 @@ async function smokeContinuity(window, contents, checkPermission) {
     if (integrated) {
       await select('phantom');
       await checkAppearance('phantom', 'command');
+      if (window.isMinimized()) window.restore();
+      await until(() => contents.executeJavaScript('!document.hidden'), 'Phantom host visible');
       await new Promise(resolve => setTimeout(resolve, 350));
       await contents.executeJavaScript(`(() => {
         const canvas = document.querySelector('.orb canvas');
@@ -757,7 +767,7 @@ async function smokeContinuity(window, contents, checkPermission) {
   assert.ok(after.revision > before.revision);
   assert.equal(fixture.connects, 1);
   assert.equal(fixture.closes, 0);
-  if (!study) await smokeVision({ contents, snapshot, switchTo, click, rendererPid, voiceId: before.voice.id, turns: after.voice.turns });
+  if (!study) await smokeVision({ contents, snapshot, click, diagnostics, rendererPid, voiceId: before.voice.id, turns: after.voice.turns });
   await contents.executeJavaScript("jarvisDesktop.saveMotion('system')");
   await contents.executeJavaScript("window.fixtureMotion.matches = true; window.fixtureMotion.dispatchEvent(new Event('change'))");
   await until(() => contents.executeJavaScript("document.querySelector('.orb canvas').dataset.animate === 'false'"), 'reduced motion disables orb animation');
@@ -809,35 +819,105 @@ async function smokeContinuity(window, contents, checkPermission) {
   console.log('Shared lifecycle passed: one stream and connection across mode changes, all 120 buffers played, settings isolated, capture and transport released');
 }
 
-async function smokeVision({ contents, snapshot, switchTo, click, rendererPid, voiceId, turns }) {
+async function markerProbe(contents) {
+  // Optional interactive-desktop check. Keep pixels entirely local and return
+  // only a boolean for a synthetic solid patch on the production host.
+  const { screen, desktopCapturer } = require('electron');
+  const host = findHost('Jarvis Command Center');
+  if (host.isMinimized()) host.restore();
+  host.setAlwaysOnTop(true);
+  host.focus();
+  const bounds = host.getContentBounds();
+  const display = screen.getDisplayMatching(bounds);
+  const wait = () => new Promise(resolve => setTimeout(resolve, 300));
+  await contents.executeJavaScript(`(() => {
+    const patch = document.createElement('div');
+    patch.id = 'vision-marker';
+    Object.assign(patch.style, {position:'fixed', zIndex:'9999', left:'20px', top:'100px',
+      width:'120px', height:'120px', backgroundColor:'#ff00ff', pointerEvents:'none'});
+    document.body.append(patch);
+  })()`);
+  const count = image => {
+    const { width, height } = image.getSize();
+    const x = Math.round((bounds.x + 80 - display.bounds.x) * width / display.bounds.width);
+    const y = Math.round((bounds.y + 160 - display.bounds.y) * height / display.bounds.height);
+    const pixels = image.toBitmap();
+    let matches = 0;
+    for (let row = y - 8; row < y + 8; row++) for (let col = x - 8; col < x + 8; col++) {
+      const i = (row * width + col) * 4;
+      if (pixels[i] > 200 && pixels[i + 1] < 60 && pixels[i + 2] > 200) matches++;
+    }
+    return matches;
+  };
+  async function sample() {
+    await wait();
+    const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1280, height: 1280 } });
+    assert.equal(screens.length, 1, 'marker probe requires one unlocked display');
+    return count(screens[0].thumbnail);
+  }
+  const before = await sample();
+  console.log('Vision marker baseline', before);
+  assert.ok(before > 240, 'marker must be visible before testing exclusion');
+  return async () => {
+    const during = count(nativeImage.createFromDataURL(await contents.executeJavaScript("document.querySelector('.vision-preview img').src")));
+    const after = await sample();
+    host.setAlwaysOnTop(false);
+    await contents.executeJavaScript("document.querySelector('#vision-marker').remove()");
+    console.log('Vision marker', JSON.stringify({ before, during, after }));
+    assert.equal(during, 0, 'production capture excludes the marker');
+    assert.ok(after > 240, 'marker returns after protection');
+  };
+}
+
+async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid, voiceId, turns }) {
   const vision = async () => (await snapshot()).vision;
   const run = expression => contents.executeJavaScript(expression, true);
   const denied = expression => run(`(${expression}).then(() => false, () => true)`);
+  // Use the actual controls so VoiceAudio prepares for the native resize.
+  const switchTo = async mode => {
+    const label = mode === 'command' ? 'Command Center' : 'Floating Companion';
+    await run(`document.querySelector('button[aria-label="${label}"]').click()`);
+    await until(async () => (await snapshot()).mode === mode, 'presentation changed during Vision');
+  };
   const fixtureName = 'Vision Fixture Window';
   const sourceButton = `document.querySelector('[aria-label=${JSON.stringify('Capture window: ' + fixtureName)}]')`;
   for (const expression of [
     "jarvisDesktop.captureVision('window:1:0')", 'jarvisDesktop.captureVision(42)', "jarvisDesktop.captureVision('00000000-0000-4000-8000-000000000000')",
-    'jarvisDesktop.shareVision(1)', 'jarvisDesktop.shareVision(-1)', "jarvisDesktop.getVisionPreview('1')", 'jarvisDesktop.cancelVision(1)',
+    'jarvisDesktop.visionPreviewReady(1)', 'jarvisDesktop.visionPreviewReady(1,1)', 'jarvisDesktop.shareVision(1)', 'jarvisDesktop.shareVision(-1)', "jarvisDesktop.getVisionPreview('1')", 'jarvisDesktop.cancelVision(1)',
     'jarvisDesktop.listVisionSources(true)',
   ]) assert.equal(await denied(expression), true, expression + ' is rejected');
 
   // A visible window with a known colour, captured through the production path and the real Windows capturer.
   const target = new BrowserWindow({ x: 60, y: 60, width: 420, height: 300, show: true, backgroundColor: '#1d7f6e', title: fixtureName });
   target.on('page-title-updated', event => event.preventDefault());
+  let measurePhase = () => {};
   const choose = async () => {
+    measurePhase('picker');
+    if (target.isMinimized()) target.restore();
+    await until(() => run("[...document.querySelectorAll('.vision-actions button')].some(b => b.textContent === 'Share screen' && !b.disabled)"), 'picker can start');
     await click('Share screen');
     await until(async () => (await vision()).state === 'choosing', 'source selection starts');
-    await until(() => run(sourceButton + ' !== null'), 'real Windows sources are listed', 10_000);
+    try {
+      await until(() => run(sourceButton + ' !== null'), 'real Windows sources are listed', 10_000);
+    } catch (error) {
+      console.log('Picker diagnostic', { state: (await vision()).state, minimized: target.isMinimized(),
+        offeredCount: await run("document.querySelectorAll('.vision-source').length"), desktop: powerMonitor.getSystemIdleState(1) });
+      throw error;
+    }
   };
   const timings = { listMs: [], captureMs: [] };
+  const shareButton = "[...document.querySelectorAll('button')].find(b => b.textContent === 'Share with Gemini')";
+  const ready = () => until(() => run(shareButton + '?.disabled === false'), 'decoded review ready');
   const capture = async () => {
     let mark = Date.now();
     await choose();
     timings.listMs.push(Date.now() - mark);
     mark = Date.now();
+    measurePhase('window');
     await run(sourceButton + '.click()');
     await until(async () => (await vision()).state === 'review', 'fixture window captured for review', 10_000);
     timings.captureMs.push(Date.now() - mark);
+    measurePhase('review');
     return vision();
   };
   try {
@@ -846,15 +926,34 @@ async function smokeVision({ contents, snapshot, switchTo, click, rendererPid, v
     await until(() => run("!document.querySelector('#live-context').hidden"), 'Live Context opens');
     await choose();
     const offered = await run("[...document.querySelectorAll('.vision-source')].map(button => button.getAttribute('aria-label'))");
-    assert.ok(!offered.some(name => /Jarvis (Command Center|Companion|Control Panel)/.test(name)), 'Jarvis windows are never offered: ' + offered.join(', '));
+    assert.ok(!offered.some(name => /Jarvis (Command Center|Companion|Control Panel)/.test(name)), 'Jarvis windows are never offered');
     await click('Cancel');
     await until(async () => (await vision()).state === 'idle', 'cancel while choosing');
 
     const loop = monitorEventLoopDelay({ resolution: 5 });
+    const blocks = {};
+    let phase = 'picker';
+    let tick = performance.now();
+    const observe = () => {
+      const now = performance.now();
+      blocks[phase] = Math.max(blocks[phase] || 0, Math.ceil(now - tick));
+      tick = now;
+    };
+    const timer = setInterval(observe, 5);
+    timer.unref();
+    measurePhase = name => { observe(); phase = name; };
     loop.enable();
+    await run(`window.originalDecode = HTMLImageElement.prototype.decode;
+      HTMLImageElement.prototype.decode = () => Promise.reject(new Error("Synthetic decode failure")); undefined`);
     const review = await capture();
-    loop.disable();
-    const blockMs = Math.round(loop.max / 1e6);
+    await until(() => run("document.querySelector('.vision-card').textContent.includes('Retry preview')"), 'decode failure offers retry');
+    assert.equal(await run(shareButton + '.disabled'), true);
+    await click('Share with Gemini');
+    assert.equal(fixture.video.length, 0);
+    await run('HTMLImageElement.prototype.decode = window.originalDecode; undefined');
+    await click('Retry preview');
+    await ready();
+    const firstBlock = loop.max / 1e6;
     assert.ok(review.width <= 1280 && review.height <= 1280 && review.bytes <= 1024 * 1024 && review.bytes > 0);
     await until(() => run("document.querySelector('.vision-preview img')?.naturalWidth > 0"), 'review preview renders under the CSP');
     const decoded = nativeImage.createFromDataURL(await run(`jarvisDesktop.getVisionPreview(${review.revision})`));
@@ -867,7 +966,9 @@ async function smokeVision({ contents, snapshot, switchTo, click, rendererPid, v
     await switchTo('companion');
     await until(() => run("document.querySelector('.companion-vision [role=status]')?.textContent.includes('awaiting review')"), 'Companion shows the pending review');
     await switchTo('command');
-    assert.equal((await vision()).revision, review.revision, 'presentation changes keep the review');
+    assert.equal((await vision()).state, 'review', 'presentation changes keep the review');
+    assert.ok((await vision()).revision > review.revision, 'remount invalidates stale review grants');
+    await ready();
     await click('Discard');
     await until(async () => (await vision()).state === 'idle', 'discard returns to idle');
     assert.equal(fixture.video.length, 0, 'discard sends nothing');
@@ -876,14 +977,43 @@ async function smokeVision({ contents, snapshot, switchTo, click, rendererPid, v
     const playedBefore = await run('window.fixtureEnds');
     const timelineStart = await run('window.fixtureTimeline.length');
     const micBefore = fixture.micPackets;
+    const trace = () => run('({ delivered:captureTrace.delivered, dropped:captureTrace.dropped, maxAckMs:captureTrace.maxAckMs })');
+    const beforeTrace = await trace();
+    await run('captureTrace.maxAckMs = 0');
+    const cpu = process.cpuUsage();
+    const memoryBefore = process.memoryUsage().rss;
+    let peakRss = memoryBefore;
+    const sample = setInterval(() => { peakRss = Math.max(peakRss, process.memoryUsage().rss); }, 50);
+    sample.unref();
     const samples = Buffer.alloc(960);
     for (let sample = 0; sample < 480; sample++) samples.writeInt16LE(Math.round(Math.sin(sample / 8) * 1300), sample * 2);
-    const burst = 100;
-    fixture.receive({ serverContent: { modelTurn: { parts: Array.from({ length: burst }, () => ({ inlineData: { mimeType: 'audio/pcm;rate=24000', data: samples.toString('base64') } })) } } });
-    fixture.receive({ serverContent: { turnComplete: true } });
+    // Feed paced packets, including a small provider burst, throughout capture.
+    // The old test could finish the entire reply before Share was clicked.
+    const burst = 400;
+    const part = { inlineData: { mimeType: 'audio/pcm;rate=24000', data: samples.toString('base64') } };
+    const emit = n => fixture.receive({ serverContent: { modelTurn: { parts: Array(n).fill(part) } } });
+    emit(12);
+    let delivered = 12;
+    const started = performance.now();
+    const stream = setInterval(() => {
+      const due = Math.min(burst, 12 + Math.floor((performance.now() - started) / 20));
+      if (due > delivered) emit(due - delivered);
+      delivered = due;
+      if (delivered === burst) {
+        clearInterval(stream);
+        fixture.receive({ serverContent: { turnComplete: true } });
+      }
+    }, 10);
+    stream.unref();
+    await until(() => run('window.fixtureEnds > ' + playedBefore), 'playing before capture');
     const shared = await capture();
+    await ready();
+    assert.ok(await run('window.fixtureEnds < ' + (playedBefore + burst)), 'still playing at Share');
+    measurePhase('send');
+    assert.ok(delivered < burst, 'provider still streaming at Share');
     await click('Share with Gemini');
     await until(async () => (await vision()).state === 'shared', 'capture shared with the live session');
+    measurePhase('switches');
     assert.equal(fixture.video.length, 1);
     assert.equal(fixture.video[0].mimeType, 'image/jpeg');
     const sent = Buffer.from(fixture.video[0].data, 'base64');
@@ -897,9 +1027,26 @@ async function smokeVision({ contents, snapshot, switchTo, click, rendererPid, v
     await switchTo('command');
     await until(() => run('window.fixtureEnds === ' + (playedBefore + burst)), 'reply plays completely while capturing and sharing', 10_000);
     const timeline = (await run('window.fixtureTimeline')).slice(timelineStart);
-    const gapMs = Math.round(1000 * Math.max(0, ...timeline.slice(1).map(({ when }, i) => when - timeline[i].when - timeline[i].duration)));
-    assert.equal(gapMs, 0, 'capture and share leave scheduled audio continuous');
-    assert.ok(fixture.micPackets > micBefore, 'microphone frames keep flowing during capture');
+    const gapMs = 1000 * Math.max(0, ...timeline.slice(1).map(({ when }, i) => when - timeline[i].when - timeline[i].duration));
+    clearInterval(sample);
+    assert.equal(timeline.length, burst);
+    const afterTrace = await trace();
+    const micPackets = fixture.micPackets - micBefore;
+    const micDelivered = afterTrace.delivered - beforeTrace.delivered;
+    const micDropped = afterTrace.dropped - beforeTrace.dropped;
+    const usage = process.cpuUsage(cpu);
+    const mainCorePercent = Math.round((usage.user + usage.system) / (performance.now() - started) / 10);
+    console.log('Vision paced audio', JSON.stringify({ micPackets, micDelivered, micDropped,
+      mainCorePercent, maxAckMs: Math.round(afterTrace.maxAckMs), gapMs, buffers: timeline.length,
+      peakMainMiB: Math.round(peakRss / 1048576), rssDeltaMiB: Math.round((peakRss - memoryBefore) / 1048576) }));
+    assert.ok(gapMs < 0.001, 'continuous within the same floating-point tolerance as switch stress');
+    assert.equal(micDropped, 0, 'no worklet drops while capturing or sharing');
+    assert.ok(micDelivered >= 190, 'at least 7.6 seconds of synthetic microphone audio');
+    assert.ok(Math.abs(micPackets - micDelivered) <= 1, 'transport matches capture within one in-flight packet');
+    const counters = await diagnostics();
+    assert.equal(counters['Underruns / longest'], '0 / 0 ms');
+    assert.equal(counters['Overflowed turns'], '0');
+    assert.equal(counters['Dropped playback / mic'].split(' / ')[0], '0');
     const status = await snapshot();
     assert.equal(status.voice.id, voiceId);
     assert.equal(status.voice.provider, 'live');
@@ -909,25 +1056,52 @@ async function smokeVision({ contents, snapshot, switchTo, click, rendererPid, v
     assert.equal(fixture.connects, 1);
     assert.equal(fixture.closes, 0);
 
+    await until(() => run("[...document.querySelectorAll('.vision-actions button')].some(b => b.textContent === 'Clear')"), 'Clear present');
     await click('Clear');
     await until(async () => (await vision()).state === 'idle' && !(await run("document.querySelector('.vision-preview, .vision-chip')")), 'Clear removes the local copy');
     assert.equal(fixture.video.length, 1);
 
+    console.log('Vision pre-marker', JSON.stringify({ blocks, blockMs: loop.max / 1e6 }));
+    const checkMarker = process.env.JARVIS_VISION_PROBE === '1' ? await markerProbe(contents) : null;
+    measurePhase('picker');
     // Full-screen capture hides Jarvis only for the capture and restores normal visibility.
     await click('Share screen');
     await until(() => run("document.querySelector('.vision-source[aria-label^=\"Capture screen:\"]') !== null"), 'screens are listed');
+    measurePhase('screen');
+    const screenStart = Date.now();
     await run(`document.querySelector('.vision-source[aria-label^="Capture screen:"]').click()`);
-    // A locked or sleeping desktop returns black frames, which the production blank check must reject.
+    // An unlocked host may still return a protected or blank display.
     await until(async () => {
       const { state, message } = await vision();
       return state === 'review' || (state === 'idle' && /appears blank/.test(message ?? ''));
     }, 'screen captured for review or rejected as blank', 10_000);
+    const screenMs = Date.now() - screenStart;
+    measurePhase('review');
     const screenResult = (await vision()).state === 'review' ? 'reviewed' : 'rejected as blank';
-    for (const host of BaseWindow.getAllWindows()) if (host !== target) assert.equal(host.isContentProtected(), false, host.getTitle() + ' is visible to other capture again');
-    if (screenResult === 'reviewed') await click('Discard');
+    for (const host of BaseWindow.getAllWindows()) if (host !== target) assert.equal(host.isContentProtected(), false, 'protection restored on every host');
+    if (checkMarker) assert.equal(screenResult, 'reviewed');
+    if (screenResult === 'reviewed') {
+      await ready();
+      if (checkMarker) await checkMarker();
+      await click('Discard');
+    }
 
+    // Simulate the lock notification without locking the machine.
+    await choose();
+    powerMonitor.emit('lock-screen');
+    await until(async () => (await vision()).state === 'idle', 'lock clears the offer');
+    assert.equal(await denied('jarvisDesktop.listVisionSources()'), true);
+    powerMonitor.emit('unlock-screen');
     // Leave one shared image for the interruption and Stop checks that follow.
     await capture();
+    await ready();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    clearInterval(timer);
+    loop.disable();
+    const blockMs = Math.max(firstBlock, loop.max / 1e6);
+    console.log('Vision latency', JSON.stringify({ ...timings, blockMs, blocks, screenMs, screenResult }));
+    assert.ok(blockMs <= 120, 'AC2 main event-loop budget');
+    assert.ok(Math.max(...timings.captureMs) <= 1500 && screenMs <= 1000, 'AC2 capture latency');
     await click('Share with Gemini');
     await until(async () => (await vision()).state === 'shared', 'second share');
     const images = readdirSync(profile, { recursive: true }).filter(name => /\.(jpe?g|png|bmp)$/i.test(String(name)));

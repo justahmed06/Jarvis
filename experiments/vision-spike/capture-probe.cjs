@@ -51,6 +51,8 @@ app.whenReady().then(async () => {
   writeFileSync(path.join(out, 'noise-1mib.jpg'), noiseJpeg);
   report.noise = { bytes: noiseJpeg.length, quality };
 
+  if (process.argv.includes('--fixtures-only')) { app.quit(); return; }
+
   // Self-exclusion: a magenta probe window, captured with and without content protection.
   const display = screen.getPrimaryDisplay();
   const probe = new BrowserWindow({ x: display.bounds.x + 100, y: display.bounds.y + 100, width: 300, height: 300, frame: false, backgroundColor: '#ff00ff', show: true });

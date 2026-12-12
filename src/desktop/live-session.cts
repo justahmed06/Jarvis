@@ -25,6 +25,7 @@ type Run = {
   processing: boolean;
   inputBudget: number;
   lastInput: number;
+  lastImage?: number;
   options: SessionOptions;
 };
 
@@ -179,10 +180,13 @@ export class LiveVoiceSession {
   }
 
   /** Sends one explicitly shared JPEG into the current conversation. Returns false if the session cannot take it. */
-  shareImage(id: number, jpeg: Uint8Array): boolean {
+  shareImage(id: number, jpeg: Uint8Array): boolean | 'rate-limited' {
     const run = this.run;
     if (!run?.session || id !== this.status.id || this.status.provider !== 'live') return false;
     if (jpeg.byteLength < 4 || jpeg.byteLength > MAX_IMAGE_BYTES || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return false;
+    const now = performance.now();
+    if (run.lastImage !== undefined && now - run.lastImage < 1000) return 'rate-limited';
+    run.lastImage = now;
     try {
       run.session.sendRealtimeInput({ video: { data: Buffer.from(jpeg).toString('base64'), mimeType: 'image/jpeg' } });
       return true;

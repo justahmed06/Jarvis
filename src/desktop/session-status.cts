@@ -75,7 +75,8 @@ export interface JarvisDesktop extends CockpitReader {
   onVoiceEvent(listener: (event: VoiceEvent) => void): () => void;
   listVisionSources(): Promise<VisionSource[]>;
   captureVision(token: string): Promise<void>;
-  shareVision(revision: number): Promise<void>;
+  visionPreviewReady(revision: number): Promise<string>;
+  shareVision(revision: number, grant: string): Promise<void>;
   cancelVision(): Promise<void>;
   clearVision(): Promise<void>;
   getVisionPreview(revision: number): Promise<string | null>;

@@ -7,23 +7,56 @@ export const VISION_DISCLOSURE = 'Clear removes the copy Jarvis holds. It does n
 
 type Props = { bridge?: JarvisDesktop; vision?: VisionStatus; connected: boolean };
 
-function useVisionPreview(bridge: JarvisDesktop | undefined, vision: VisionStatus | undefined) {
-  const [preview, setPreview] = useState<string>();
-  const revision = vision?.revision;
-  const viewable = vision?.state === 'review' || vision?.state === 'shared';
+// Keyed by revision. A remount, replacement or retry starts without a grant.
+function ReviewedImage({ bridge, vision, connected }: Required<Props>) {
+  const [url, setUrl] = useState<string>();
+  const [grant, setGrant] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const review = vision.state === 'review';
+  const revision = vision.revision;
   useEffect(() => {
-    if (!bridge || !viewable || revision === undefined) {
-      setPreview(undefined);
-      return;
-    }
     let current = true;
-    void bridge.getVisionPreview(revision).then(
-      url => { if (current) setPreview(url ?? undefined); },
-      () => { if (current) setPreview(undefined); },
-    );
+    void bridge.getVisionPreview(revision).then(value => {
+      if (!current) return;
+      if (value) setUrl(value);
+      else if (review) setFailed(true);
+    }, () => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, [bridge, revision, viewable]);
-  return viewable ? preview : undefined;
+  }, [bridge, revision, attempt, review]);
+
+  async function loaded(image: HTMLImageElement) {
+    if (!review) return;
+    try {
+      await image.decode();
+      if (!image.isConnected || !image.naturalWidth) return;
+      const authorization = await bridge.visionPreviewReady(revision);
+      if (image.isConnected) setGrant(authorization);
+    } catch { if (image.isConnected) setFailed(true); }
+  }
+
+  return <>
+    {url && !failed && <figure className="vision-preview">
+      <img src={url} draggable={false} onLoad={event => void loaded(event.currentTarget)}
+        onError={() => setFailed(true)} alt={(review ? 'Capture awaiting review: ' : 'Image shared with Gemini: ') + vision.source?.name}/>
+      <figcaption>{vision.width}×{vision.height} · {kilobytes(vision.bytes)} KB</figcaption>
+    </figure>}
+    {failed && <p role="alert">Preview unavailable. <button className="action" onClick={() => {
+      setUrl(undefined); setFailed(false); setGrant(undefined); setAttempt(n => n + 1);
+    }}>Retry preview</button></p>}
+    {review && <>
+      <p className="muted-text">Share with Gemini sends this still image to Google in the current conversation.</p>
+      <div className="vision-actions">
+        <button className="action primary" disabled={!grant || failed || !connected}
+          onClick={() => {
+            if (!grant || failed) return;
+            setGrant(undefined);
+            void bridge.shareVision(revision, grant).catch(() => setFailed(true));
+          }}>Share with Gemini</button>
+        <button className="action" onClick={() => void bridge.cancelVision().catch(() => setFailed(true))}>Discard</button>
+      </div>
+    </>}
+  </>;
 }
 
 const kilobytes = (bytes = 0) => Math.max(1, Math.round(bytes / 1024));
@@ -36,15 +69,15 @@ function statusText(vision: VisionStatus | undefined, connected: boolean, listed
     case 'review': return `Review the capture of ${name}. Nothing has been sent.`;
     case 'shared': return `Shared with Gemini: ${name}.`;
     case 'idle': return connected
-      ? 'Nothing shared. Jarvis captures only the screen or window you choose, once.'
+      ? 'Nothing shared. The picker creates local thumbnails. Only a reviewed selection can be sent.'
       : 'Start voice to share a screen or window.';
   }
 }
 
-export function ScreenContextCard({ bridge, vision, connected }: Props) {
+export function ScreenContextCard({ bridge, vision, connected, visible }: Props & { visible: boolean }) {
   const [sources, setSources] = useState<VisionSource[]>();
   const [problem, setProblem] = useState('');
-  const preview = useVisionPreview(bridge, vision);
+
   const state = vision?.state ?? 'idle';
   useEffect(() => { if (state !== 'choosing') setSources(undefined); }, [state]);
   const request = (action?: () => Promise<unknown>) => {
@@ -54,8 +87,7 @@ export function ScreenContextCard({ bridge, vision, connected }: Props) {
   const choose = () => {
     setProblem('');
     setSources(undefined);
-    // Failures and cancellation are reported through the main-owned vision status.
-    void bridge?.listVisionSources().then(setSources, () => setSources(undefined));
+    void bridge?.listVisionSources().then(setSources, () => setProblem('Capture unavailable or busy. Try again.'));
   };
   const message = vision?.message || problem;
 
@@ -73,18 +105,13 @@ export function ScreenContextCard({ bridge, vision, connected }: Props) {
         </button>
       </li>)}
     </ul>}
-    {preview && vision && <figure className="vision-preview">
-      <img src={preview} alt={`${state === 'review' ? 'Capture awaiting review' : 'Image shared with Gemini'}: ${vision.source?.name ?? ''}`}/>
-      <figcaption>{vision.width}×{vision.height} · {kilobytes(vision.bytes)} KB</figcaption>
-    </figure>}
-    {state === 'review' && <p className="muted-text">Share with Gemini sends this still image to Google in the current conversation.</p>}
+    {bridge && vision && visible && (state === 'review' || state === 'shared') &&
+      <ReviewedImage key={vision.revision} bridge={bridge} vision={vision} connected={connected}/>}
     {state === 'shared' && <p className="muted-text vision-disclosure">{VISION_DISCLOSURE}</p>}
     <div className="vision-actions">
       {(state === 'idle' || state === 'shared') && <button className="action" disabled={!connected || !bridge} onClick={choose}>
         {state === 'shared' ? 'Share another' : 'Share screen'}
       </button>}
-      {state === 'review' && vision && <button className="action primary" onClick={() => request(() => bridge!.shareVision(vision.revision))}>Share with Gemini</button>}
-      {state === 'review' && <button className="action" onClick={() => request(bridge?.cancelVision)}>Discard</button>}
       {(state === 'choosing' || state === 'capturing') && <button className="action" onClick={() => request(bridge?.cancelVision)}>Cancel</button>}
       {state === 'shared' && <button className="action" title={VISION_DISCLOSURE} onClick={() => request(bridge?.clearVision)}>Clear</button>}
     </div>

@@ -9,7 +9,7 @@ export interface CaptureImage {
   toJPEG(quality: number): Buffer;
   toBitmap(): Buffer;
 }
-export interface CaptureSource { id: string; name: string; thumbnail: CaptureImage }
+export interface CaptureSource { id: string; display_id?: string; name: string; thumbnail: CaptureImage }
 export type ListSources = (options: { types: VisionKind[]; thumbnailSize: { width: number; height: number } }) => Promise<CaptureSource[]>;
 
 export const VISION_LIMITS = {
@@ -17,6 +17,7 @@ export const VISION_LIMITS = {
   offerMs: 60_000,
   timeoutMs: 5_000,
   maxEdge: 1280,
+  windowEdge: 1024, // Windows materializes every window at this size (AC2).
   minEdge: 64,
   minFittedEdge: 32,
   maxInputEdge: 16_384,
@@ -35,7 +36,7 @@ class CaptureError extends Error {}
 class TimeoutError extends Error {}
 
 type Capture = { jpeg: Buffer; source: VisionSourceSummary; width: number; height: number; session: number };
-type Offer = { session: number; expires: number; sources: Map<string, { id: string; summary: VisionSourceSummary }> };
+type Offer = { session: number; expires: number; sources: Map<string, { id: string; name: string; display?: string; summary: VisionSourceSummary }> };
 
 export interface VisionOptions {
   listSources: ListSources;
@@ -43,8 +44,10 @@ export interface VisionOptions {
   excludedIds: () => string[];
   /** Hides Jarvis's windows from screen capture while enabled. */
   protect: (enabled: boolean) => void;
+  settle?: () => Promise<void>;
+  yieldToVoice?: () => Promise<void>;
   /** Sends the JPEG to the live provider session. Throws if the session does not accept it. */
-  send: (jpeg: Buffer) => void;
+  send: (jpeg: Buffer) => void | 'rate-limited';
   changed: () => void;
   now?: () => number;
   timeoutMs?: number;
@@ -93,20 +96,26 @@ const dataUrl = (jpeg: Buffer) => 'data:image/jpeg;base64,' + jpeg.toString('bas
 
 /**
  * Main-process owner of explicit still capture. Only the current live voice session can capture or share,
- * the renderer only ever holds expiring tokens, and nothing is written to disk.
+ * the renderer receives local previews and opaque tokens, and nothing is written to disk.
  */
 export class VisionController {
   private current: VisionStatus = { state: 'idle', revision: 0 };
   private session = 0;
   private generation = 0;
   private offer?: Offer;
-  private pending?: Capture;
-  private shared?: Capture;
+  private expiry?: ReturnType<typeof setTimeout>;
+  private image?: Capture;
+  private shared?: Omit<VisionStatus, 'revision'>;
+  private fetched = false;
+  private grant?: string;
+  private locked = false;
+  private protecting = false;
+  private nativeBusy = false;
   private readonly now: () => number;
   private readonly timeoutMs: number;
 
   constructor(private readonly options: VisionOptions) {
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => performance.now());
     this.timeoutMs = options.timeoutMs ?? VISION_LIMITS.timeoutMs;
   }
 
@@ -114,167 +123,232 @@ export class VisionController {
     return { ...this.current, source: this.current.source && { ...this.current.source } };
   }
 
-  /** Context belongs to one live conversation. A new, ended or failed session discards it. */
   setSession(id: number) {
     if (id === this.session) return;
     this.session = id;
-    const visible = this.current.state !== 'idle' || this.current.message !== undefined;
-    this.discard();
-    if (visible) this.update({ state: 'idle' });
+    this.clear();
+  }
+
+  setLocked(locked: boolean) {
+    this.locked = locked;
+    if (locked) this.clear();
+  }
+
+  // A remounted reviewer must load the pixels again. Picker thumbnails are local
+  // to the outgoing component, so close the offer rather than strand it.
+  leaveCommand() {
+    if (this.current.state === 'choosing') this.cancel();
+    if (this.current.state === 'review') this.update(this.current);
+  }
+
+  private check(generation: number, deadline: number) {
+    if (generation !== this.generation || this.locked) throw new VisionRequestError('Selection ended');
+    if (this.now() >= deadline) throw new TimeoutError();
+  }
+
+  // Electron coalesces identical calls. A logical timeout cannot release this
+  // lease: only completion of the original native promise can do that.
+  private async enumerate(options: Parameters<ListSources>[0], deadline: number) {
+    if (this.nativeBusy) throw new VisionRequestError('Capture busy');
+    this.nativeBusy = true;
+    let request: Promise<CaptureSource[]>;
+    try {
+      request = this.options.listSources(options).finally(() => { this.nativeBusy = false; });
+    } catch (error) {
+      this.nativeBusy = false;
+      throw error;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([request, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new TimeoutError()), Math.max(0, deadline - this.now()));
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async list(): Promise<VisionSource[]> {
+    if (this.locked) throw new VisionRequestError('Screen unavailable');
     if (!this.session) throw new VisionRequestError('Start voice before sharing a screen.');
-    if (this.current.state === 'capturing') throw new VisionRequestError('A capture is already in progress.');
-    const generation = ++this.generation;
-    this.offer = undefined;
-    this.pending = undefined;
+    if (this.protecting || this.nativeBusy || this.current.state === 'capturing') throw new VisionRequestError('Capture busy');
+    this.resetSelection();
+    // Preserve only the previous share description for Cancel. Never two JPEGs.
+    this.image = undefined;
+    const generation = this.generation;
+    const deadline = this.now() + this.timeoutMs;
     this.update({ state: 'choosing' });
-    let found: CaptureSource[];
     try {
-      found = await this.withTimeout(this.options.listSources({ types: ['screen', 'window'], thumbnailSize: VISION_LIMITS.thumbnail }));
-    } catch {
-      if (generation === this.generation) this.fail('Jarvis could not list screens and windows. Try again.');
+      // Split the native batches so the desktop compositor and microphone IPC
+      // can make progress between display enumeration and window thumbnails.
+      const found = await this.enumerate({ types: ['screen'], thumbnailSize: VISION_LIMITS.thumbnail }, deadline);
+      this.check(generation, deadline);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      this.check(generation, deadline);
+      found.push(...await this.enumerate({ types: ['window'], thumbnailSize: VISION_LIMITS.thumbnail }, deadline));
+      this.check(generation, deadline);
+      if (this.options.yieldToVoice) await this.options.yieldToVoice();
+      this.check(generation, deadline);
+      const excluded = new Set(this.options.excludedIds());
+      const sources: Offer['sources'] = new Map();
+      const offered: VisionSource[] = [];
+      let screens = 0;
+      for (const source of found) {
+        const kind = source.id.startsWith('screen:') ? 'screen' : source.id.startsWith('window:') ? 'window' : undefined;
+        if (kind === 'screen') screens++;
+        if (!kind || excluded.has(source.id) || source.thumbnail.isEmpty()) continue;
+        const summary: VisionSourceSummary = { name: sanitizeSourceName(source.name, kind === 'screen' ? 'Screen ' + screens : 'Untitled window'), kind };
+        const token = randomUUID();
+        const thumbnail = source.thumbnail.toJPEG(70);
+        sources.set(token, { id: source.id, summary, name: source.name, display: source.display_id });
+        offered.push({ ...summary, token, thumbnail: thumbnail.length <= VISION_LIMITS.thumbnailBytes ? dataUrl(thumbnail) : undefined });
+        if (offered.length === VISION_LIMITS.maxSources) break;
+        // Give pending voice IPC a turn between synchronous thumbnail encodes.
+        if (offered.length % 4 === 0) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          this.check(generation, deadline);
+        }
+      }
+      this.check(generation, deadline);
+      if (!offered.length) throw new CaptureError('No screens or windows are available to share.');
+      this.offer = { session: this.session, expires: this.now() + VISION_LIMITS.offerMs, sources };
+      this.expiry = setTimeout(() => {
+        if (generation === this.generation) this.expire();
+      }, VISION_LIMITS.offerMs);
+      this.expiry.unref?.();
+      return offered;
+    } catch (error) {
+      if (generation === this.generation) this.fail(error instanceof CaptureError ? error.message : 'Jarvis could not list screens and windows. Try again.');
       throw new VisionRequestError('Sources unavailable');
     }
-    if (generation !== this.generation) throw new VisionRequestError('Source selection ended');
-    const excluded = new Set(this.options.excludedIds());
-    const sources: Offer['sources'] = new Map();
-    const offered: VisionSource[] = [];
-    let screens = 0;
-    for (const source of found) {
-      const kind: VisionKind | undefined = source.id.startsWith('screen:') ? 'screen' : source.id.startsWith('window:') ? 'window' : undefined;
-      if (kind === 'screen') screens++;
-      if (!kind || excluded.has(source.id) || source.thumbnail.isEmpty()) continue;
-      const summary = { name: sanitizeSourceName(source.name, kind === 'screen' ? `Screen ${screens}` : 'Untitled window'), kind };
-      const token = randomUUID();
-      const thumbnail = source.thumbnail.toJPEG(70);
-      sources.set(token, { id: source.id, summary });
-      offered.push({ ...summary, token, thumbnail: thumbnail.length <= VISION_LIMITS.thumbnailBytes ? dataUrl(thumbnail) : undefined });
-      if (offered.length === VISION_LIMITS.maxSources) break;
-    }
-    if (!offered.length) {
-      this.fail('No screens or windows are available to share.');
-      throw new VisionRequestError('No sources');
-    }
-    this.offer = { session: this.session, expires: this.now() + VISION_LIMITS.offerMs, sources };
-    return offered;
+  }
+
+  private expire() {
+    this.fail('That selection expired. Choose a screen or window again.');
   }
 
   async capture(token: string): Promise<void> {
     const offer = this.offer;
     const selected = offer?.sources.get(token);
-    if (this.current.state !== 'choosing' || !offer || !selected || offer.session !== this.session) {
+    if (this.locked || this.current.state !== 'choosing' || !offer || !selected || offer.session !== this.session) {
       throw new VisionRequestError('Vision request denied');
     }
-    this.offer = undefined;
-    if (this.now() > offer.expires) {
-      this.fail('That selection expired. Choose a screen or window again.');
-      return;
-    }
-    const generation = ++this.generation;
+    this.resetSelection();
+    if (this.now() >= offer.expires) return this.expire();
+    const generation = this.generation;
+    const deadline = this.now() + this.timeoutMs;
     const { kind } = selected.summary;
     this.update({ state: 'capturing', source: selected.summary });
-    let found: CaptureSource[];
     try {
-      if (kind === 'screen') this.options.protect(true);
-      found = await this.withTimeout(this.options.listSources({
-        types: [kind], thumbnailSize: { width: VISION_LIMITS.maxEdge, height: VISION_LIMITS.maxEdge },
-      }));
-    } catch (error) {
-      if (generation === this.generation) {
-        this.fail(error instanceof TimeoutError ? 'Capturing took too long. Try again.' : 'Jarvis could not capture that source. Try again.');
+      let found: CaptureSource[];
+      try {
+        if (kind === 'screen') {
+          this.protecting = true;
+          this.options.protect(true);
+          if (this.options.settle) await this.options.settle();
+        }
+        this.check(generation, deadline);
+        const edge = kind === 'window' ? VISION_LIMITS.windowEdge : VISION_LIMITS.maxEdge;
+        found = await this.enumerate({
+          types: [kind], thumbnailSize: { width: edge, height: edge },
+        }, deadline);
+      } finally {
+        if (kind === 'screen') {
+          try { this.options.protect(false); this.protecting = false; }
+          catch { throw new CaptureError('Could not restore window protection. Restart Jarvis.'); }
+        }
       }
-      return;
-    } finally {
-      if (kind === 'screen') this.options.protect(false);
-    }
-    if (generation !== this.generation) return;
-    const source = found.find(candidate => candidate.id === selected.id);
-    if (!source) return this.fail('That screen or window is no longer available. Choose another.');
-    let encoded: ReturnType<typeof encodeCapture>;
-    try {
-      encoded = encodeCapture(source.thumbnail);
+      this.check(generation, deadline);
+      const source = found.find(candidate => candidate.id === selected.id);
+      if (!source || this.options.excludedIds().includes(selected.id) ||
+          source.name !== selected.name || source.display_id !== selected.display) {
+        throw new CaptureError('That screen or window is no longer available. Choose another.');
+      }
+      // Return to the event loop after native thumbnail delivery, before
+      // synchronous bitmap conversion and JPEG encoding.
+      if (this.options.yieldToVoice) await this.options.yieldToVoice();
+      this.check(generation, deadline);
+      const encoded = encodeCapture(source.thumbnail);
+      this.check(generation, deadline);
+      this.image = { ...encoded, source: selected.summary, session: this.session };
+      this.update({ state: 'review', source: selected.summary, width: encoded.width, height: encoded.height, bytes: encoded.jpeg.length });
     } catch (error) {
-      return this.fail(error instanceof CaptureError ? error.message : 'Jarvis could not prepare that image.');
+      if (generation !== this.generation) return;
+      this.fail(error instanceof TimeoutError ? 'Capturing took too long. Try again.'
+        : error instanceof CaptureError ? error.message : 'Jarvis could not capture that source. Try again.');
     }
-    this.pending = { ...encoded, source: selected.summary, session: this.session };
-    this.update({ state: 'review', source: selected.summary, width: encoded.width, height: encoded.height, bytes: encoded.jpeg.length });
   }
 
-  share(revision: number) {
-    const capture = this.pending;
-    if (this.current.state !== 'review' || revision !== this.current.revision || !capture || !this.session || capture.session !== this.session) {
+  preview(revision: number): string | null {
+    if (this.locked || revision !== this.current.revision || !this.image) return null;
+    this.grant = undefined;
+    this.fetched = true;
+    return dataUrl(this.image.jpeg);
+  }
+
+  previewReady(revision: number) {
+    if (!this.fetched || revision !== this.current.revision || this.current.state !== 'review' || this.locked) {
       throw new VisionRequestError('Vision request denied');
     }
-    const generation = ++this.generation;
+    this.fetched = false;
+    this.grant = randomUUID();
+    return this.grant;
+  }
+
+  share(revision: number, grant: string) {
+    const capture = this.image;
+    if (!grant || grant !== this.grant || this.locked || this.current.state !== 'review' ||
+        revision !== this.current.revision || !capture || !this.session || capture.session !== this.session) {
+      throw new VisionRequestError('Vision request denied');
+    }
+    this.grant = undefined;
+    const generation = this.generation;
     try {
-      this.options.send(capture.jpeg);
+      if (this.options.send(capture.jpeg) === 'rate-limited') {
+        this.update({ ...this.current, message: 'Wait one second, then press Share again.' });
+        return;
+      }
     } catch {
-      // A transport failure can already have ended the session and discarded context.
-      this.pending = undefined;
-      this.update({ ...this.base(), message: 'Jarvis could not send the image to Gemini. Start voice again if the conversation ended.' });
+      this.image = undefined;
+      this.fail('Jarvis could not send the image to Gemini. Start voice again if the conversation ended.');
       return;
     }
     if (generation !== this.generation) return;
-    this.pending = undefined;
-    this.shared = capture;
-    this.update(this.base());
+    this.shared = { state: 'shared', source: capture.source, width: capture.width, height: capture.height, bytes: capture.jpeg.length };
+    this.update(this.shared);
   }
 
   cancel() {
     if (!['choosing', 'capturing', 'review'].includes(this.current.state)) return;
-    this.generation++;
-    this.offer = undefined;
-    this.pending = undefined;
-    this.update(this.base());
+    this.resetSelection();
+    this.image = undefined;
+    this.update(this.shared ?? { state: 'idle' });
   }
 
-  /** Removes Jarvis's local copy. It cannot remove what the provider already received. */
   clear() {
-    if (this.current.state === 'idle' && this.current.message === undefined) return;
-    this.discard();
+    if (this.current.state === 'idle' && !this.current.message) return;
+    this.resetSelection();
+    this.image = undefined;
+    this.shared = undefined;
     this.update({ state: 'idle' });
   }
 
-  preview(revision: number): string | null {
-    if (revision !== this.current.revision) return null;
-    const capture = this.current.state === 'review' ? this.pending : this.current.state === 'shared' ? this.shared : undefined;
-    return capture ? dataUrl(capture.jpeg) : null;
-  }
-
-  private base(): Omit<VisionStatus, 'revision'> {
-    const shared = this.shared;
-    return shared
-      ? { state: 'shared', source: shared.source, width: shared.width, height: shared.height, bytes: shared.jpeg.length }
-      : { state: 'idle' };
-  }
-
   private fail(message: string) {
-    this.offer = undefined;
-    this.pending = undefined;
-    this.update({ ...this.base(), message });
+    this.resetSelection();
+    this.image = undefined;
+    this.update({ ...(this.shared ?? { state: 'idle' }), message });
   }
 
-  private discard() {
+  private resetSelection() {
     this.generation++;
+    clearTimeout(this.expiry);
     this.offer = undefined;
-    this.pending = undefined;
-    this.shared = undefined;
   }
 
   private update(next: Omit<VisionStatus, 'revision'>) {
+    this.fetched = false;
+    this.grant = undefined;
     this.current = { ...next, revision: this.current.revision + 1 };
     this.options.changed();
-  }
-
-  private withTimeout<T>(promise: Promise<T>): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new TimeoutError()), this.timeoutMs);
-      promise.then(
-        value => { clearTimeout(timer); resolve(value); },
-        error => { clearTimeout(timer); reject(error); },
-      );
-    });
   }
 }

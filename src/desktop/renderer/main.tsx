@@ -155,7 +155,7 @@ function PrimaryWindow() {
             <div><dt>Session ID</dt><dd>{status?.id || '—'}</dd></div>
           </dl>
         </section>
-        <ScreenContextCard bridge={bridge} vision={vision} connected={connected}/>
+        <ScreenContextCard bridge={bridge} vision={vision} connected={connected} visible={showContext && visible}/>
         {captions && <section className="context-card reply-card">
           <h3>Reply captions</h3>{captionText}
         </section>}

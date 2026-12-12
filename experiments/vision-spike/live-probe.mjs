@@ -118,7 +118,7 @@ note('frame noise', noise.length * 3 / 4, 'bytes');
 await wait(5000);
 record('largeFrame', await ask('In five words or fewer, describe the latest image.'), { open: !closed });
 
-while (!closed && Date.now() - frameAt < 160_000) await wait(1000);
+while (!closed && Date.now() - frameAt < 180_000) await wait(1000);
 const late = await ask('Still connected? And what image code word did you see first?');
 record('survival', late, { open: !closed, secondsAfterFirstFrame: Math.round((Date.now() - frameAt) / 1000), facts: found(late.text, ['code']) });
 
