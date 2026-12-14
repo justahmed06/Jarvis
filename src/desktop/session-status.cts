@@ -37,6 +37,26 @@ export interface VisionSource extends VisionSourceSummary {
   token: string;
   thumbnail?: string;
 }
+/** One finished action in main memory. No transcript, title, path or argument is recorded. */
+export interface ExecutionEntry {
+  id: string;
+  app: string;
+  label: string;
+  requestedAt: number;
+  status: string;
+  launch: 'accepted' | 'failed' | 'not_attempted';
+  process: 'new' | 'existing' | 'none' | 'unknown';
+  window: 'detected' | 'not_detected' | 'unknown';
+  durationMs: number;
+}
+export interface ExecutionStatus {
+  enabled: boolean;
+  /** Whether the current live session declared open_application. The switch applies from the next Start. */
+  declared: boolean;
+  message?: string;
+  pending?: { id: string; app: string; label: string; stage: 'approval' | 'launching' | 'verifying'; expiresAt: number };
+  history: ExecutionEntry[];
+}
 export interface CockpitSnapshot {
   revision: number;
   mode: Presentation;
@@ -50,6 +70,7 @@ export interface CockpitSnapshot {
   panelVisible: boolean;
   transcribing: boolean;
   vision: VisionStatus;
+  execution: ExecutionStatus;
 }
 export interface CockpitReader {
   getCockpit(): Promise<CockpitSnapshot>;
@@ -83,6 +104,9 @@ export interface JarvisDesktop extends CockpitReader {
   getVisionPreview(revision: number): Promise<string | null>;
   /** Revokes any preview grant and closes a picker when Live Context is hidden. */
   concealVision(): Promise<void>;
+  /** Revocation only: cancels the pending action. There is deliberately no approve method. */
+  cancelAction(id: string): Promise<void>;
+  clearActionHistory(): Promise<void>;
 }
 
 export interface JarvisSettings extends CockpitReader {

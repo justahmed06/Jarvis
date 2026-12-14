@@ -264,3 +264,10 @@ h1 { font-size: 1.17rem; font-weight: 600; }
 .companion-vision span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .companion-vision .action { min-height: 26px; padding: 0 8px; font-size: .8rem; }
 .stage-controls .vision-chip { display: inline-block; margin-top: 6px; }
+/* Operation Execution: display and Cancel only. */
+.action-pending { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: .85rem; }
+.action-pending .action, .actions-card > .action { min-height: 28px; padding: 0 10px; font-size: .82rem; }
+.action-history { list-style: none; margin: 6px 0 8px; padding: 0; display: grid; gap: 3px; max-height: 180px; overflow: auto; font-size: .8rem; }
+.action-history li { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; color: var(--text-muted); }
+.action-history li span:first-child { color: #e8f1f7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-chip { display: inline-block; margin: 6px 0 0 6px; font-size: .75rem; color: #ffe2a8; border: 1px solid #8a6a2f; border-radius: 999px; padding: 1px 8px; }

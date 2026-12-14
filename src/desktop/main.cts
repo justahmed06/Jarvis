@@ -1,4 +1,4 @@
-import { app, BaseWindow, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, protocol, screen, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { app, BaseWindow, BrowserWindow, desktopCapturer, dialog, ipcMain, powerMonitor, protocol, screen, session, WebContentsView, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readLiveConfig } from './live-config.cjs';
@@ -10,6 +10,8 @@ import { defaultPreferences, panelStatus, personalityInstruction, preferencePatc
 import type { PanelStatus, Preferences } from './preference-types.js';
 import { configureWindowsCapture, WindowProtection } from './window-protection.cjs';
 import { displaysOnly, VISION_TOKEN, VisionController } from './vision.cjs';
+import { actionDeclaration, ExecutionController, showApproval } from './execution.cjs';
+import { createNativeOps, type Elevation } from './windows-launch.cjs';
 
 const settingsUrl = 'jarvis://desktop/settings.html';
 const scheme = 'jarvis';
@@ -63,7 +65,7 @@ async function start(): Promise<void> {
   function snapshot(): CockpitSnapshot {
     return { revision, mode: presentation.mode, expanded: presentation.expanded, pinned: presentation.pinned, visible,
       voice: voice.snapshot(), micReady, preferences: preferences.current, preferenceWarning: preferences.warning, panelVisible, transcribing,
-      vision: vision.status };
+      vision: vision.status, execution: execution.status };
   }
   function publish() {
     revision++;
@@ -80,6 +82,8 @@ async function start(): Promise<void> {
     if (event.type === 'status') {
       if (event.status.provider !== 'live') micReady = false;
       vision.setSession(event.status.provider === 'live' ? event.status.id : 0);
+      // Stop, Reconnect, errors and the session limit end any pending action request (D5).
+      execution.revalidate();
       publish();
     }
   });
@@ -102,8 +106,40 @@ async function start(): Promise<void> {
     },
     changed: () => publish(),
   });
-  const locked = () => vision.setLocked(true);
-  const unlocked = () => vision.setLocked(false);
+  // Operation Execution (ADR-004): approval-gated launching of catalog applications.
+  let desktopLocked = false;
+  let actionsDeclared = false;
+  let elevation: Elevation | 'checking' = 'checking';
+  const nativeOps = createNativeOps();
+  const elevationChecked = nativeOps.elevation().catch((): Elevation => 'unknown').then(level => {
+    elevation = level;
+    execution.revalidate();
+    publish();
+  });
+  const execution = new ExecutionController({
+    ops: nativeOps,
+    enabled: () => !preferences.current.actions ? 'disabled'
+      : elevation === 'standard' ? 'enabled' : elevation === 'elevated' ? 'elevated' : 'unverified',
+    liveSession: () => { const status = voice.snapshot(); return status.provider === 'live' ? status.id : 0; },
+    visible: () => visible && !!primary,
+    // Fail closed, as Vision does: a locked or unknown desktop state denies actions.
+    locked: () => desktopLocked || ['locked', 'unknown'].includes(powerMonitor.getSystemIdleState(1)),
+    userSpoke: (id, withinMs) => voice.userSpoke(id, withinMs),
+    confirm: (request, signal) => {
+      const parent = presentation.window;
+      return parent.isDestroyed() ? Promise.resolve(false)
+        : showApproval({ showMessageBox: (window: BaseWindow, options) => dialog.showMessageBox(window, options) }, parent, request, signal);
+    },
+    respond: (id, callId, response) => { voice.respondTool(id, callId, response); },
+    declared: () => actionsDeclared && voice.snapshot().provider === 'live',
+    changed: () => publish(),
+  });
+  voice.onTools({
+    call: (id, calls) => execution.handleCalls(id, calls),
+    cancel: (id, ids) => execution.cancelCalls(id, ids),
+  });
+  const locked = () => { desktopLocked = true; vision.setLocked(true); execution.revalidate(); };
+  const unlocked = () => { desktopLocked = false; vision.setLocked(false); };
   powerMonitor.on('lock-screen', locked);
   powerMonitor.on('unlock-screen', unlocked);
   const checkDesktop = () => {
@@ -144,6 +180,8 @@ async function start(): Promise<void> {
   }
   async function savePreferences(patch: Partial<Preferences> | null) {
     await preferences.save(patch);
+    // Turning actions off ends a pending request at once.
+    execution.revalidate();
     if (!primary || primary.isDestroyed()) return;
     applyCompanionPreferences();
     publish();
@@ -207,6 +245,8 @@ async function start(): Promise<void> {
     args.length === 1 && (args[0] === 'companion' || args[0] === 'command'), (mode) => {
     if (presentation.mode !== mode) {
       if (mode === 'companion') vision.leaveCommand();
+      // The approval dialog belongs to the window being hidden.
+      execution.invalidateAll('hidden');
       presentation.switchTo(mode);
       visible = presentation.window.isVisible() && !presentation.window.isMinimized();
       publish();
@@ -266,13 +306,27 @@ async function start(): Promise<void> {
   handle('vision:preview', oneId, revision => { checkCommand(); return vision.preview(revision); });
   // Revocation only: the sidebar closed, so outstanding preview grants and pickers end.
   handle('vision:conceal', noArgs, () => vision.leaveCommand());
-  handle('voice:start', noArgs, () => {
-    const provider = voice.snapshot().provider;
-    if (provider === 'connecting' || provider === 'live') return;
-    const selected = preferences.current;
+  handle('voice:start', noArgs, async () => {
+    const busy = () => ['connecting', 'live'].includes(voice.snapshot().provider);
+    if (busy()) return;
+    let selected = preferences.current;
+    // The function and its enum are fixed when the session connects. Absent when actions are off or unverified.
+    let actions: { declaration: object } | undefined;
+    if (selected.actions) {
+      await elevationChecked;
+      const available = elevation === 'standard' ? await execution.available() : [];
+      if (busy()) return;
+      selected = preferences.current;
+      if (selected.actions && available.length) actions = { declaration: actionDeclaration(available) };
+    }
     transcribing = selected.captions;
-    voice.start({ voice: selected.voice, captions: selected.captions, personality: personalityInstruction(selected) });
+    actionsDeclared = Boolean(actions);
+    voice.start({ voice: selected.voice, captions: selected.captions, personality: personalityInstruction(selected), actions });
   });
+  const isActionId = (args: unknown[]): args is [string] => args.length === 1 && typeof args[0] === 'string' && VISION_TOKEN.test(args[0]);
+  // Revocation only. No channel can approve or launch an action.
+  handle('execution:cancel', isActionId, id => execution.cancel(id));
+  handle('execution:clear-history', noArgs, () => execution.clearHistory());
   handle('voice:stop', noArgs, () => voice.stop());
   handle('voice:mute', (args): args is [number, boolean] => args.length === 2 && isId(args[0]) && typeof args[1] === 'boolean',
     (id: number, muted: boolean) => voice.mute(id, muted));
@@ -323,7 +377,7 @@ async function start(): Promise<void> {
     const setVisibility = (next: boolean) => {
       if (presentation.window === window && visible !== next) {
         visible = next;
-        if (!next) vision.leaveCommand();
+        if (!next) { vision.leaveCommand(); execution.revalidate(); }
         publish();
       }
     };
@@ -345,6 +399,7 @@ async function start(): Promise<void> {
     powerMonitor.removeListener('unlock-screen', unlocked);
     screen.removeListener('display-removed', presentation.recoverPosition);
     screen.removeListener('display-metrics-changed', presentation.recoverPosition);
+    execution.shutdown();
     voice.stop();
     if (!contents.isDestroyed()) contents.close();
     if (!command.isDestroyed()) command.destroy();

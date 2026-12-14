@@ -18,6 +18,8 @@ export interface Preferences {
   captions: boolean;
   companionPinned: boolean;
   companionExpanded: boolean;
+  /** Operation Execution: offer approval-gated app launching to Gemini from the next session. Off by default. */
+  actions: boolean;
 }
 
 export interface AudioDiagnostics {
