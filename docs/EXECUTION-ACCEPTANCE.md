@@ -113,3 +113,13 @@ Local results on this EliteBook (standard user):
 - Calculator was skipped because it was already running.
 - Real-filesystem race: `unavailable`, 0 spawns.
 
+Hosted Windows CI ([run 49409749651](https://github.com/justahmed06/Jarvis/actions/runs/49409749651), code commit `db96bdf`, elevated runner) passed:
+- 302 unit tests in 21 files, the Vision smoke, the shared lifecycle, the desktop smoke and the production audit (0 vulnerabilities).
+- Real dialog through the production path: Gemini cancellation closed it in 16 ms, Stop in 23 ms.
+- Native probe:
+  - Notepad cold: `started_window_detected`, 398 ms
+  - Notepad warm: `already_running`, 398 ms
+  - replay: no extra launch or response
+  - cleanup: 2 probe-spawned processes terminated by handle, 0 left running
+  - race: `unavailable`, 0 spawns
+
