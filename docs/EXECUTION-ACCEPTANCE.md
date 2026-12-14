@@ -170,3 +170,14 @@ Results on the EliteBook (standard user, other desktop apps open but idle, CPU b
   - Hosted CI measures 13–26 ms.
   - This is existing dialog behaviour, unchanged since `bf59b01`. Fixing it would mean changing the production dialog path, which this round excludes. It remains an open local acceptance item.
 
+Hosted Windows CI ([run 49417959152](https://github.com/justahmed06/Jarvis/actions/runs/49417959152), code commit `ebf5a65`, elevated runner) passed:
+- 306 unit tests, the desktop smoke, and the production audit (0 vulnerabilities)
+- sustained switch stress gap: 0.000 ms
+- real dialog closed on Gemini cancellation in 17 ms and on Stop in 20 ms; dialog p99 17 ms
+- native Notepad: cold `started_window_detected` in 396 ms, warm `already_running` in 406 ms
+- replay: no extra launch or response
+- cleanup: 2 owned, 0 foreign, 2 terminated with exit confirmed, 0 failed, 0 left running
+- race: `unavailable`, 0 spawns
+
+The local production audit could not reach the registry (connection reset), so the CI audit is the audit evidence for this commit.
+
