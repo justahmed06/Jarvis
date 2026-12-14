@@ -6,40 +6,66 @@
 //  3. replays a finished call id (no second launch or response),
 //  4. races final executable validation on a real file system: the target is removed during the pre-launch
 //     snapshot and must not be launched.
-// Cleanup (re-review of bf59b01): the probe terminates only ChildProcess objects that the production launcher spawned
-// while the probe ran, through their own process handle, and only while they are still running. It never terminates
-// by PID or image name, because a user can start the same application during the probe. Processes Windows starts on
-// the launcher's behalf (for example the Store Notepad or Calculator behind the System32 stubs) cannot be proven to
-// be the probe's, so they are left running and counted. Results hold timings, counts and statuses only.
+// Cleanup ownership (re-reviews of bf59b01 and ac4f203). The probe owns a process only when it is the child that the
+// production launcher spawned for one specific dispatch: spawn is intercepted solely for the synchronous duration of
+// that dispatch (no other JavaScript can run in between), and the child's file and arguments must equal the target.
+// Owned children are terminated through their own handles, and a termination counts only after the exit event.
+// Anything else, including the app process Windows starts when a Store AUMID or the System32 Notepad stub delegates,
+// is never terminated: it is left running and counted. The probe never terminates by PID or image name.
+// Results hold timings, counts and statuses only.
 const childProcess = require('node:child_process');
 const { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
-/** Records every ChildProcess spawned through node:child_process until restore(). It changes no behaviour. */
-function recordLaunches() {
-  const original = childProcess.spawn;
-  const children = [];
-  childProcess.spawn = function recordingSpawn(...args) {
+const sameFile = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
+/**
+ * Runs one launcher dispatch, intercepting spawn only while dispatch() runs synchronously. Captured children are
+ * owned only when their file and arguments equal the target; others are counted as foreign and never touched.
+ */
+function captureDispatch(target, dispatch, cp = childProcess) {
+  const original = cp.spawn;
+  const captured = [];
+  cp.spawn = function dispatchSpawn(...args) {
     const child = original.apply(this, args);
-    children.push(child);
+    captured.push(child);
     return child;
   };
-  return { children, restore: () => { childProcess.spawn = original; } };
+  let result;
+  try {
+    result = dispatch();
+  } finally {
+    cp.spawn = original;
+  }
+  const owned = captured.filter(child => sameFile(child.spawnfile, target.file)
+    && JSON.stringify((child.spawnargs ?? []).slice(1)) === JSON.stringify([...target.args]));
+  return { result, owned, foreign: captured.length - owned.length };
 }
 
-/** Terminates only the given probe-spawned children that are still running, through their own handles. */
-function cleanupOwned(children) {
-  const result = { killed: 0, exited: 0 };
-  for (const child of children) {
-    if (child.exitCode === null && child.signalCode === null && !child.killed) {
-      child.kill();
-      result.killed++;
-    } else {
-      result.exited++;
-    }
-  }
+const hasExited = child => child.exitCode !== null || child.signalCode !== null;
+
+/** Terminates owned children still running; counts a termination only once the process has actually exited. */
+async function terminateOwned(children, { timeoutMs = 3000 } = {}) {
+  const result = { terminated: 0, alreadyExited: 0, failed: 0 };
+  await Promise.all(children.map(async child => {
+    if (hasExited(child)) { result.alreadyExited++; return; }
+    const exited = new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), timeoutMs);
+      child.once('exit', () => { clearTimeout(timer); resolve(true); });
+    });
+    let requested = false;
+    try { requested = child.kill(); } catch { requested = false; }
+    if (requested && (await exited || hasExited(child))) result.terminated++;
+    else result.failed++;
+  }));
   return result;
+}
+
+/** New matching processes the probe cannot prove it created. They are reported, never terminated. */
+function unownedNew(baseline, after, owned) {
+  const ownedPids = new Set(owned.map(child => child.pid));
+  return after.filter(sample => !baseline.some(old => old.pid === sample.pid) && !ownedPids.has(sample.pid)).length;
 }
 
 // createNativeOps must be the real factory. The desktop smoke replaces the module export with test doubles, so it
@@ -74,7 +100,15 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
     if (baseline.length) { results.apps.push({ app: id, skipped: 'already running before the probe' }); continue; }
     const responses = [];
     let spawns = 0;
-    const ops = { ...real, spawn: target => { spawns++; return real.spawn(target); } };
+    const owned = [];
+    let foreign = 0;
+    const ops = { ...real, spawn: target => {
+      spawns++;
+      const captured = captureDispatch(target, () => real.spawn(target));
+      owned.push(...captured.owned);
+      foreign += captured.foreign;
+      return captured.result;
+    } };
     const control = controller(ops, responses);
     const ask = async callId => {
       const started = performance.now();
@@ -84,7 +118,6 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
       return { status: response.status, process: response.process, window: response.window, ms: Math.round(at - started) };
     };
     const record = { app: id };
-    const recorder = recordLaunches();
     try {
       record.cold = await ask('cold');
       record.warm = await ask('warm');
@@ -93,13 +126,11 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
       record.replay = { spawns, responses: responses.length };
       if (spawns !== 2 || responses.length !== 2) throw new Error(`${id}: a replayed call id launched or answered again`);
     } finally {
-      recorder.restore();
-      record.cleanup = cleanupOwned(recorder.children);
-      // Report, never terminate, matching processes the probe cannot prove it created.
-      const owned = new Set(recorder.children.map(child => child.pid));
       const after = (await real.observe(entry.image, { windows: false })) ?? [];
-      record.cleanup.leftRunning = after.filter(sample => !baseline.some(old => old.pid === sample.pid) && !owned.has(sample.pid)).length;
+      // Report, never terminate, matching processes the probe cannot prove it created.
+      record.cleanup = { owned: owned.length, foreign, ...(await terminateOwned(owned)), leftRunning: unownedNew(baseline, after, owned) };
     }
+    if (record.cleanup.failed) throw new Error(`${id}: ${record.cleanup.failed} probe-owned process(es) did not exit after termination`);
     results.apps.push(record);
   }
 
@@ -150,7 +181,7 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
   return results;
 }
 
-module.exports = { probe, recordLaunches, cleanupOwned };
+module.exports = { probe, captureDispatch, terminateOwned, unownedNew };
 if (require.main === module) {
   probe({ apps: process.argv.slice(2).length ? process.argv.slice(2) : undefined })
     .then(result => { console.log('Execution native probe', JSON.stringify(result)); })

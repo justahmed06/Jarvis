@@ -123,3 +123,50 @@ Hosted Windows CI ([run 49409749651](https://github.com/justahmed06/Jarvis/actio
   - cleanup: 2 probe-spawned processes terminated by handle, 0 left running
   - race: `unavailable`, 0 spawns
 
+## Remediation of the targeted re-review of `ac4f203` (15 December 2026)
+
+[Re-review](https://github.com/justahmed06/Jarvis/pull/10#issuecomment-7716415525). Production authorization and execution are unchanged: this round touches only test tooling (`scripts/execution-native-probe.cjs`, `scripts/desktop-smoke.cjs` diagnostics, new `scripts/desktop-smoke-repeat.cjs`) and this document.
+
+### Probe ownership
+
+| Requirement | Correction | Regression that failed on `ac4f203` |
+|---|---|---|
+| No process-wide spawn interception | `spawn` is intercepted only for the **synchronous** duration of one launcher dispatch. No other JavaScript can run in that window. A captured child is owned only when its file and arguments equal that dispatch's fixed target. Anything else is counted as foreign and never touched. | An unrelated spawn scheduled with `setImmediate` during the probe is not owned. A different file or different arguments within the dispatch are not owned. `spawn` is restored even if the dispatch throws. |
+| Uncertain ownership is left running | Children of uncertain ownership are left running and reported. This includes the app process Windows starts when a Store AUMID or the System32 Notepad stub delegates. The probe never terminates by PID or image name. | Store delegation: an exited `explorer.exe shell:AppsFolder` stub is not killed, and the delegated process is reported as left running. A source check finds no `process.kill(`, no `taskkill`, and no global recorder. |
+| Count only confirmed exits | A termination counts only after the child's `exit` event, or exit state, within 3 s. A refused or unanswered kill is reported as `failed`, and the probe then fails. | A kill that returns false, and a kill that returns true but never exits, are both reported as `failed`. An already-exited child is not killed. |
+
+Local native probe: Notepad and Calculator were skipped because the owner already had both running. The probe never touches running apps. Real-filesystem race: `unavailable`, 0 spawns. Hosted CI exercises the real launch path (below).
+
+### Controlled local desktop smoke repeatability
+
+`node scripts/desktop-smoke-repeat.cjs [runs] [quietPercent]` runs the **unchanged** smoke (`npm run test:desktop` assertions and thresholds) repeatedly. Before each run it:
+- waits for whole-machine CPU busy ≤ 20 % and records the value
+- gives Electron a fresh, empty TEMP and TMP
+
+It keeps each full log and a JSON summary.
+
+The AC7 capture-copy scan code is unchanged, and no path is excluded from it. It still walks `tmpdir()` and the profile. With TEMP isolated, that walk covers every temporary path Jarvis inherits. Only unrelated files from other programs fall outside it. That is a deliberate, stated narrowing of *other programs'* files, not of Jarvis's storage.
+
+The only smoke change is diagnostics. Thresholds and assertions are unchanged:
+- the dialog assertions now print their measured values
+- a no-dialog event-loop baseline and the timing of the largest gap are logged, but not asserted
+
+Results on the EliteBook (standard user, other desktop apps open but idle, CPU busy 5–16 % before each run):
+
+| Batch | Passed | Failures (measured) |
+|---|---|---|
+| 1 (5 runs) | 5/5 | none (failure parsing of the runner was fixed afterwards; the runs themselves passed) |
+| 2 (5 runs) | 4/5 | main event-loop p99 with the dialog open (value not yet printed) |
+| 3 (5 runs) | 4/5 | dialog p99 **55 ms**, max 55 ms, 37 samples |
+| 4 (6 runs) | 5/6 | dialog p99 **70 ms**, max 70 ms, 31 samples; no-dialog baseline p99 25 ms |
+| 5 (8 runs) | 8/8 | none |
+| **Total** | **26/29** | 3 failures, all the same assertion |
+
+- **Audio, Vision and privacy held in all 29 runs.** Sustained switch stress showed a largest scheduled gap of 0.000 ms, and the Vision AC2 main-thread budget, paced microphone accounting and AC7 capture-copy checks all passed. The two earlier local failures (switch stress and Vision AC2) did not recur under controlled conditions.
+- **Dialog close stall, not established as repeatable.** The p99 < 50 ms main event-loop assertion during the real native approval dialog (AC-E11) failed in 3/29 runs.
+  - The window holds about 31–37 samples, so p99 equals the single largest stall.
+  - In 7 of 8 instrumented runs that stall began 500–509 ms after `showMessageBox`. That is exactly when the smoke aborts the dialog, so the stall is native dialog teardown, not opening.
+  - Typical teardown stall is 21–30 ms; the failing runs measured 55 and 70 ms.
+  - Hosted CI measures 13–26 ms.
+  - This is existing dialog behaviour, unchanged since `bf59b01`. Fixing it would mean changing the production dialog path, which this round excludes. It remains an open local acceptance item.
+

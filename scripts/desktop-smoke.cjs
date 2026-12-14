@@ -1145,8 +1145,23 @@ async function smokeActions({ contents, snapshot, click }) {
 
   // Real native dialog: the AbortSignal closes it, and main stays responsive while it is open (G-E2, AC-E6, AC-E11).
   const { dialog } = require('electron');
+  // Same-length window without a dialog, immediately before: logged (not asserted) to attribute any stall.
+  const baseline = monitorEventLoopDelay({ resolution: 10 });
+  baseline.enable();
+  await new Promise(resolve => setTimeout(resolve, 500));
+  baseline.disable();
+  const baselineP99 = baseline.percentile(99) / 1e6;
   const delay = monitorEventLoopDelay({ resolution: 10 });
   const controller = new AbortController();
+  // Logged only: the largest timer gap and when it began relative to showing the dialog.
+  const gap = { ms: 0, atMs: 0 };
+  const shownAt = performance.now();
+  let tick = shownAt;
+  const gapTimer = setInterval(() => {
+    const now = performance.now();
+    if (now - tick > gap.ms) { gap.ms = now - tick; gap.atMs = tick - shownAt; }
+    tick = now;
+  }, 5);
   delay.enable();
   const shown = realShowApproval(dialog,
     { id: 'probe', app: 'notepad', label: 'Notepad', kind: 'windows', location: 'C:\\Windows\\System32\\notepad.exe', expiresInSeconds: 30 }, controller.signal);
@@ -1156,15 +1171,19 @@ async function smokeActions({ contents, snapshot, click }) {
   assert.equal(await shown, false, 'an aborted dialog never approves');
   const dialogCloseMs = performance.now() - abortedAt;
   delay.disable();
+  clearInterval(gapTimer);
+  const stall = `largest gap ${Math.round(gap.ms)} ms starting ${Math.round(gap.atMs)} ms after show`;
   const dialogP99 = delay.percentile(99) / 1e6;
-  assert.ok(dialogCloseMs < 250, 'dialog closes within 250 ms of abort');
-  assert.ok(dialogP99 < 50, 'main event loop p99 under 50 ms with the dialog open');
+  const dialogMax = delay.max / 1e6;
+  // Thresholds unchanged; the messages carry the measured values so a failed run keeps its timings.
+  assert.ok(dialogCloseMs < 250, `dialog closes within 250 ms of abort (measured ${Math.round(dialogCloseMs)} ms)`);
+  assert.ok(dialogP99 < 50, `main event loop p99 under 50 ms with the dialog open (measured p99 ${Math.round(dialogP99)} ms, max ${Math.round(dialogMax)} ms, ${delay.count} samples; no-dialog baseline p99 ${Math.round(baselineP99)} ms; ${stall})`);
 
   // Real launcher on CI only, where the runner is disposable: the production controller with the real launcher and
   // process queries, a replayed call id, and an executable removed during the pre-launch snapshot.
   let launch = 'skipped (not CI)';
   if (process.env.CI) launch = await require('./execution-native-probe.cjs').probe({ build: desktopBuild, apps: ['notepad'], createNativeOps: realNativeOps });
-  console.log('Execution smoke', JSON.stringify({ cancelCloseMs: Math.round(cancelCloseMs), stopCloseMs: Math.round(stopCloseMs), dialogCloseMs: Math.round(dialogCloseMs), dialogP99: Math.round(dialogP99), launch }));
+  console.log('Execution smoke', JSON.stringify({ cancelCloseMs: Math.round(cancelCloseMs), stopCloseMs: Math.round(stopCloseMs), dialogCloseMs: Math.round(dialogCloseMs), dialogP99: Math.round(dialogP99), dialogMax: Math.round(dialogMax), baselineP99: Math.round(baselineP99), gapMs: Math.round(gap.ms), gapAtMs: Math.round(gap.atMs), launch }));
 }
 
 async function markerProbe(contents) {
