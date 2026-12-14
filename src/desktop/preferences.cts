@@ -17,6 +17,7 @@ export const preferencePatch = z.strictObject({
   captions: z.boolean(),
   companionPinned: z.boolean(),
   companionExpanded: z.boolean(),
+  actions: z.boolean(),
 }).partial().refine(patch => Object.values(patch).every(value => value !== undefined), 'Omit fields that are unchanged');
 const fileSchema = z.strictObject({ version: z.literal(1), preferences: z.unknown() });
 const metric = z.number().finite().nonnegative();
@@ -44,6 +45,7 @@ export function defaultPreferences(config: LiveConfig): Preferences {
     voice: voices.find(voice => voice === config.voice) ?? 'Charon',
     personality: custom ? 'custom' : 'jarvis', instructions: custom ? config.personality : '',
     microphone: null, captions: config.captions !== false, companionPinned: false, companionExpanded: false,
+    actions: false,
   };
 }
 

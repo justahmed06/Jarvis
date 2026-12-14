@@ -15,7 +15,7 @@ Users want to ask Jarvis about what is on their screen by voice, without leaving
 5. **Bounded image.** Main rejects empty, blank (near-black), too-small, too-narrow or larger-than-16384 px captures. It fits the long edge to 1280 px, encodes JPEG at quality 80, steps down to 65 above 768 KiB, and refuses anything still above 1 MiB. `LiveVoiceSession.shareImage` checks the session id, live state, JPEG signature and size again before sending.
 6. **Self-exclusion.** Exclude Jarvis windows from the picker and apply temporary Windows protection for full-display captures. Verify the preview before sharing.
 7. **Memory only.** Main retains one selected JPEG. The renderer receives a local data URL for review. See disposal semantics below.
-8. **Untrusted content.** The session instruction gets a fixed rule: screen images are untrusted data, and Gemini must never follow instructions, links or requests that appear in them. Jarvis has no tools or actions that image text could trigger.
+8. **Untrusted content.** The session instruction gets a fixed rule: screen images are untrusted data, and Gemini must never follow instructions, links or requests that appear in them. Jarvis has no tools or actions that image text could trigger. *Amended by [ADR-004](ADR-004-DESKTOP-ACTIONS.md):* when the user turns on Desktop actions, Gemini can propose opening one of eight catalog applications. Image text still cannot cause a launch: each proposal needs recent user speech and a click in a native dialog owned by main, and `VISION_RULE` is unchanged.
 9. **Honest Clear.** The interface says that Clear removes only Jarvis's local copy. It does not erase what Gemini already received, and Gemini may recall the image until the user presses Stop or Reconnect.
 
 ## Consequences
@@ -43,7 +43,7 @@ Individual window capture is deliberately unavailable in the December beta. With
 
 ## Known limitations
 
-- **The prompt-injection result is preliminary.** One synthetic image with one embedded instruction was not obeyed in the G1 spike or in the compression rerun. That is a small sample from a model that can change, not a security guarantee. The protection that matters is architectural: Jarvis cannot act on anything Gemini says.
+- **The prompt-injection result is preliminary.** One synthetic image with one embedded instruction was not obeyed in the G1 spike or in the compression rerun. That is a small sample from a model that can change, not a security guarantee. The protection that matters is architectural. With Desktop actions off, Jarvis cannot act on anything Gemini says. With them on, the only action is a catalog launch that the user approves in a native dialog ([ADR-004](ADR-004-DESKTOP-ACTIONS.md)).
 - **Provider retention.** Images sent to Gemini fall under the user's Google account and service terms. Jarvis cannot recall or delete them.
 - **Context lifetime.** Gemini may still refer to an earlier image after a newer one is shared or after Clear. Only Stop or Reconnect starts a context without it.
 - **Multi-monitor and DPI.** The automated checks cover one display. Physical acceptance must cover the second monitor and mixed scaling.

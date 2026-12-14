@@ -125,6 +125,15 @@ export function ControlPanel() {
         <label className="settings-check"><input type="checkbox" checked={preferences.companionExpanded}
           onChange={event => void save({ companionExpanded: event.target.checked })}/> Expand Companion controls</label>
       </fieldset>
+      <fieldset>
+        <legend>Desktop actions</legend>
+        <label className="settings-check"><input type="checkbox" checked={preferences.actions}
+          onChange={event => void save({ actions: event.target.checked })}/> Let Jarvis offer to open apps</label>
+        <p className="muted-text">Jarvis can ask to open Notepad, Calculator, Paint, Snipping Tool, Settings, Edge, Chrome or VS Code when you ask out loud.
+          Every request needs your click in a Windows dialog. Nothing opens with files, links or arguments. The list of available apps is sent to Google with your session.</p>
+        {snapshot.execution.message && <p className="muted-text" role="status">{snapshot.execution.message}</p>}
+        {active && !snapshot.execution.message && preferences.actions !== snapshot.execution.declared && <p className="muted-text">This takes effect when you next press Start.</p>}
+      </fieldset>
       <details className="settings-diagnostics">
         <summary>Audio diagnostics</summary>
         <p className="muted-text">{snapshot.voice.id ? `Session ${snapshot.voice.id}` : 'Voice session not started'} · Microphone {micState.toLowerCase()}</p>

@@ -1,0 +1,765 @@
+{
+  "machine": "EliteBook 840 G9",
+  "node": "v24.13.0",
+  "results": [
+    {
+      "app": "notepad",
+      "label": "cold",
+      "mechanism": "exe",
+      "launch": {
+        "accepted": true,
+        "ms": 166,
+        "childPid": 37612
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 331
+      },
+      "firstNewMs": 779,
+      "firstWindowMs": 779,
+      "finalNewAlive": 1,
+      "finalNewWithWindow": 1,
+      "polls": [
+        {
+          "at": 779,
+          "tasklistMs": 479,
+          "newPids": 2,
+          "newWithWindow": 1,
+          "total": 2,
+          "titled": 1
+        }
+      ],
+      "cleaned": 1
+    },
+    {
+      "app": "notepad",
+      "label": "warm",
+      "mechanism": "exe",
+      "launch": {
+        "accepted": true,
+        "ms": 70,
+        "childPid": 17724
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 343
+      },
+      "firstNewMs": 747,
+      "firstWindowMs": 747,
+      "finalNewAlive": 1,
+      "finalNewWithWindow": 1,
+      "polls": [
+        {
+          "at": 747,
+          "tasklistMs": 442,
+          "newPids": 1,
+          "newWithWindow": 1,
+          "total": 1,
+          "titled": 1
+        }
+      ],
+      "cleaned": 1
+    },
+    {
+      "app": "calculator",
+      "label": "cold",
+      "mechanism": "exe",
+      "launch": {
+        "accepted": true,
+        "ms": 58,
+        "childPid": 28948
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 385
+      },
+      "firstNewMs": 748,
+      "firstWindowMs": 1123,
+      "finalNewAlive": 1,
+      "finalNewWithWindow": 1,
+      "polls": [
+        {
+          "at": 748,
+          "tasklistMs": 447,
+          "newPids": 1,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 1123,
+          "tasklistMs": 365,
+          "newPids": 1,
+          "newWithWindow": 1,
+          "total": 1,
+          "titled": 1
+        }
+      ],
+      "cleaned": 1
+    },
+    {
+      "app": "calculator",
+      "label": "warm",
+      "mechanism": "exe",
+      "launch": {
+        "accepted": true,
+        "ms": 8,
+        "childPid": 16284
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 397
+      },
+      "firstNewMs": 737,
+      "firstWindowMs": 985,
+      "finalNewAlive": 1,
+      "finalNewWithWindow": 1,
+      "polls": [
+        {
+          "at": 737,
+          "tasklistMs": 434,
+          "newPids": 1,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 985,
+          "tasklistMs": 248,
+          "newPids": 1,
+          "newWithWindow": 1,
+          "total": 1,
+          "titled": 1
+        }
+      ],
+      "cleaned": 1
+    },
+    {
+      "app": "paint",
+      "label": "cold",
+      "mechanism": "aumid",
+      "launch": {
+        "accepted": true,
+        "ms": 30,
+        "childPid": 28928
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 337
+      },
+      "firstNewMs": 1689,
+      "firstWindowMs": 2446,
+      "finalNewAlive": 1,
+      "finalNewWithWindow": 1,
+      "polls": [
+        {
+          "at": 690,
+          "tasklistMs": 391,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 0,
+          "titled": 0
+        },
+        {
+          "at": 1126,
+          "tasklistMs": 414,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 0,
+          "titled": 0
+        },
+        {
+          "at": 1689,
+          "tasklistMs": 478,
+          "newPids": 1,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 2446,
+          "tasklistMs": 443,
+          "newPids": 1,
+          "newWithWindow": 1,
+          "total": 1,
+          "titled": 1
+        }
+      ],
+      "cleaned": 1
+    },
+    {
+      "app": "paint",
+      "label": "warm",
+      "mechanism": "aumid",
+      "launch": {
+        "accepted": true,
+        "ms": 13,
+        "childPid": 29164
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 383
+      },
+      "firstNewMs": 1463,
+      "firstWindowMs": 1904,
+      "finalNewAlive": 1,
+      "finalNewWithWindow": 1,
+      "polls": [
+        {
+          "at": 725,
+          "tasklistMs": 419,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 0,
+          "titled": 0
+        },
+        {
+          "at": 1463,
+          "tasklistMs": 733,
+          "newPids": 1,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 1904,
+          "tasklistMs": 441,
+          "newPids": 1,
+          "newWithWindow": 1,
+          "total": 1,
+          "titled": 1
+        }
+      ],
+      "cleaned": 1
+    },
+    {
+      "app": "snipping_tool",
+      "label": "cold",
+      "mechanism": "aumid",
+      "launch": {
+        "accepted": true,
+        "ms": 20,
+        "childPid": 12988
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 340
+      },
+      "firstNewMs": 1559,
+      "firstWindowMs": 2119,
+      "finalNewAlive": 1,
+      "finalNewWithWindow": 1,
+      "polls": [
+        {
+          "at": 744,
+          "tasklistMs": 440,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 0,
+          "titled": 0
+        },
+        {
+          "at": 1559,
+          "tasklistMs": 805,
+          "newPids": 1,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 2119,
+          "tasklistMs": 552,
+          "newPids": 1,
+          "newWithWindow": 1,
+          "total": 1,
+          "titled": 1
+        }
+      ],
+      "cleaned": 1
+    },
+    {
+      "app": "snipping_tool",
+      "label": "warm",
+      "mechanism": "aumid",
+      "launch": {
+        "accepted": true,
+        "ms": 21,
+        "childPid": 3916
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 448
+      },
+      "firstNewMs": 1762,
+      "firstWindowMs": 1762,
+      "finalNewAlive": 1,
+      "finalNewWithWindow": 1,
+      "polls": [
+        {
+          "at": 794,
+          "tasklistMs": 477,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 0,
+          "titled": 0
+        },
+        {
+          "at": 1294,
+          "tasklistMs": 500,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 0,
+          "titled": 0
+        },
+        {
+          "at": 1762,
+          "tasklistMs": 464,
+          "newPids": 1,
+          "newWithWindow": 1,
+          "total": 1,
+          "titled": 1
+        }
+      ],
+      "cleaned": 1
+    },
+    {
+      "app": "settings",
+      "label": "cold",
+      "mechanism": "aumid",
+      "launch": {
+        "accepted": true,
+        "ms": 22,
+        "childPid": 34612
+      },
+      "before": {
+        "processes": 1,
+        "titled": 1,
+        "tasklistMs": 389
+      },
+      "finalNewAlive": 0,
+      "finalNewWithWindow": 0,
+      "polls": [
+        {
+          "at": 678,
+          "tasklistMs": 374,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 1
+        },
+        {
+          "at": 1509,
+          "tasklistMs": 801,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 1
+        },
+        {
+          "at": 2162,
+          "tasklistMs": 652,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 2650,
+          "tasklistMs": 488,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 3448,
+          "tasklistMs": 443,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 4962,
+          "tasklistMs": 449,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 6483,
+          "tasklistMs": 475,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 8373,
+          "tasklistMs": 364,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        }
+      ],
+      "cleaned": 0
+    },
+    {
+      "app": "settings",
+      "label": "warm",
+      "mechanism": "aumid",
+      "launch": {
+        "accepted": true,
+        "ms": 12,
+        "childPid": 29128
+      },
+      "before": {
+        "processes": 1,
+        "titled": 0,
+        "tasklistMs": 401
+      },
+      "finalNewAlive": 0,
+      "finalNewWithWindow": 0,
+      "polls": [
+        {
+          "at": 739,
+          "tasklistMs": 438,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 1231,
+          "tasklistMs": 482,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 1623,
+          "tasklistMs": 384,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 2379,
+          "tasklistMs": 374,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 3393,
+          "tasklistMs": 385,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 4886,
+          "tasklistMs": 379,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 6573,
+          "tasklistMs": 572,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 1
+        },
+        {
+          "at": 8514,
+          "tasklistMs": 511,
+          "newPids": 0,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        }
+      ],
+      "cleaned": 0
+    },
+    {
+      "app": "edge",
+      "label": "warm",
+      "mechanism": "exe",
+      "launch": {
+        "accepted": true,
+        "ms": 18,
+        "childPid": 35648
+      },
+      "before": {
+        "processes": 5,
+        "titled": 1,
+        "tasklistMs": 544
+      },
+      "firstNewMs": 2037,
+      "firstWindowMs": 9101,
+      "finalNewAlive": 9,
+      "finalNewWithWindow": 1,
+      "polls": [
+        {
+          "at": 2037,
+          "tasklistMs": 1735,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 7,
+          "titled": 2
+        },
+        {
+          "at": 2700,
+          "tasklistMs": 654,
+          "newPids": 5,
+          "newWithWindow": 0,
+          "total": 10,
+          "titled": 2
+        },
+        {
+          "at": 3357,
+          "tasklistMs": 654,
+          "newPids": 5,
+          "newWithWindow": 0,
+          "total": 10,
+          "titled": 2
+        },
+        {
+          "at": 4011,
+          "tasklistMs": 654,
+          "newPids": 5,
+          "newWithWindow": 0,
+          "total": 10,
+          "titled": 2
+        },
+        {
+          "at": 4623,
+          "tasklistMs": 601,
+          "newPids": 5,
+          "newWithWindow": 0,
+          "total": 10,
+          "titled": 2
+        },
+        {
+          "at": 5305,
+          "tasklistMs": 677,
+          "newPids": 5,
+          "newWithWindow": 0,
+          "total": 10,
+          "titled": 2
+        },
+        {
+          "at": 6682,
+          "tasklistMs": 678,
+          "newPids": 5,
+          "newWithWindow": 0,
+          "total": 10,
+          "titled": 2
+        },
+        {
+          "at": 9101,
+          "tasklistMs": 1097,
+          "newPids": 6,
+          "newWithWindow": 1,
+          "total": 6,
+          "titled": 1
+        }
+      ],
+      "cleaned": 0
+    },
+    {
+      "app": "chrome",
+      "label": "warm",
+      "mechanism": "exe",
+      "launch": {
+        "accepted": true,
+        "ms": 15,
+        "childPid": 36544
+      },
+      "before": {
+        "processes": 31,
+        "titled": 2,
+        "tasklistMs": 912
+      },
+      "firstNewMs": 1211,
+      "finalNewAlive": 2,
+      "finalNewWithWindow": 0,
+      "polls": [
+        {
+          "at": 1211,
+          "tasklistMs": 902,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 32,
+          "titled": 2
+        },
+        {
+          "at": 1994,
+          "tasklistMs": 774,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 32,
+          "titled": 2
+        },
+        {
+          "at": 2733,
+          "tasklistMs": 739,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 32,
+          "titled": 2
+        },
+        {
+          "at": 3930,
+          "tasklistMs": 1186,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 32,
+          "titled": 2
+        },
+        {
+          "at": 4718,
+          "tasklistMs": 785,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 32,
+          "titled": 2
+        },
+        {
+          "at": 5480,
+          "tasklistMs": 757,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 32,
+          "titled": 2
+        },
+        {
+          "at": 6853,
+          "tasklistMs": 846,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 32,
+          "titled": 2
+        },
+        {
+          "at": 9121,
+          "tasklistMs": 1111,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 32,
+          "titled": 2
+        }
+      ],
+      "cleaned": 0
+    },
+    {
+      "app": "vscode",
+      "label": "cold",
+      "mechanism": "exe",
+      "launch": {
+        "accepted": true,
+        "ms": 212,
+        "childPid": 25876
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 498
+      },
+      "firstNewMs": 737,
+      "firstWindowMs": 2664,
+      "finalNewAlive": 5,
+      "finalNewWithWindow": 2,
+      "polls": [
+        {
+          "at": 737,
+          "tasklistMs": 429,
+          "newPids": 1,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 1161,
+          "tasklistMs": 418,
+          "newPids": 1,
+          "newWithWindow": 0,
+          "total": 1,
+          "titled": 0
+        },
+        {
+          "at": 2088,
+          "tasklistMs": 874,
+          "newPids": 3,
+          "newWithWindow": 0,
+          "total": 3,
+          "titled": 0
+        },
+        {
+          "at": 2664,
+          "tasklistMs": 569,
+          "newPids": 5,
+          "newWithWindow": 2,
+          "total": 5,
+          "titled": 2
+        }
+      ],
+      "cleaned": 5
+    },
+    {
+      "app": "vscode",
+      "label": "warm",
+      "mechanism": "exe",
+      "launch": {
+        "accepted": true,
+        "ms": 30,
+        "childPid": 10828
+      },
+      "before": {
+        "processes": 0,
+        "titled": 0,
+        "tasklistMs": 438
+      },
+      "firstNewMs": 872,
+      "firstWindowMs": 1983,
+      "finalNewAlive": 5,
+      "finalNewWithWindow": 2,
+      "polls": [
+        {
+          "at": 872,
+          "tasklistMs": 566,
+          "newPids": 2,
+          "newWithWindow": 0,
+          "total": 2,
+          "titled": 0
+        },
+        {
+          "at": 1983,
+          "tasklistMs": 1109,
+          "newPids": 5,
+          "newWithWindow": 1,
+          "total": 5,
+          "titled": 1
+        }
+      ],
+      "cleaned": 5
+    }
+  ]
+}

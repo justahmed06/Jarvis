@@ -8,6 +8,7 @@ import { AppearanceSelect, useAppearance } from './visual/use-appearance.js';
 import { usePanelStatus } from './use-panel-status.js';
 import { DiagnosticReadout } from './diagnostics.js';
 import { CompanionScreenStatus, ScreenContextCard, ScreenSharedChip } from './screen-context.js';
+import { ActionChip, ActionsCard, CompanionActionStatus } from './actions.js';
 import './shell.css';
 
 const stateLabels = {
@@ -22,6 +23,7 @@ function PrimaryWindow() {
   const [showContext, setShowContext] = useState(false);
   const preferences = snapshot?.preferences;
   const vision = snapshot?.vision;
+  const execution = snapshot?.execution;
   const appearance = preferences?.appearance ?? 'aura';
   const quality = preferences?.quality ?? 'auto';
   const motionPreference = preferences?.motion ?? 'system';
@@ -115,6 +117,7 @@ function PrimaryWindow() {
       {microphoneRecovery}
       {overflow}
       <CompanionScreenStatus bridge={bridge} vision={vision}/>
+      <CompanionActionStatus bridge={bridge} execution={execution}/>
       {!active && <p className="muted-text">Start shares microphone audio with Google.</p>}
       {captions && <section className="companion-caption" aria-label="Reply captions"><h2>Reply captions</h2>{captionText}</section>}
     </div>
@@ -138,6 +141,7 @@ function PrimaryWindow() {
         <div className="stage-controls">
           {statusLabel}
           <ScreenSharedChip vision={vision}/>
+          <ActionChip execution={execution}/>
         </div>
       </section>
       <aside id="live-context" className="context" hidden={!showContext} aria-label="Live Context">
@@ -156,6 +160,7 @@ function PrimaryWindow() {
           </dl>
         </section>
         <ScreenContextCard bridge={bridge} vision={vision} connected={connected} visible={showContext && visible}/>
+        <ActionsCard bridge={bridge} execution={execution}/>
         {captions && <section className="context-card reply-card">
           <h3>Reply captions</h3>{captionText}
         </section>}

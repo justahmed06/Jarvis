@@ -1,0 +1,74 @@
+{
+  "startedAt": "2026-12-14T23:36:25.136Z",
+  "machine": "local",
+  "node": "v24.13.0",
+  "cpus": 12,
+  "quietPercent": 20,
+  "runs": [
+    {
+      "run": 1,
+      "pass": false,
+      "exitCode": 1,
+      "seconds": 34,
+      "cpuBusyBefore": 6,
+      "quietReached": true,
+      "failure": [
+        "AssertionError [ERR_ASSERTION]: Stop closed the real dialog in 261 ms (limit 250)"
+      ],
+      "metrics": [
+        "Mode-switch stress: 225 ms renderer delay, largest scheduled audio gap 0 ms",
+        "Sustained switch stress: largest scheduled audio gap 0.000 ms",
+        "4 appearances in both native windows, 520 buffers played with zero scheduled gaps or playback drops",
+        "Vision paced audio {\"micPackets\":201,\"micDelivered\":201,\"micDropped\":0,\"micGaps\":0,\"micFlushed\":0,\"micQueued\":0,\"micSuppressed\":0,\"micRejected\":0,\"mainCorePercent\":11,\"maxAckMs\":8,\"gapMs\":1.349614864309956e-12,\"buffers\":400,\"peakMainMiB\":183,\"rssDeltaMiB\":12}",
+        "Vision latency {\"listMs\":[105,124,106],\"captureMs\":[394,404,381],\"blockMs\":23,\"wholeFlowBlockMs\":26,\"switchBlockMs\":26,\"blocks\":{\"picker\":20,\"display\":23,\"review\":19,\"send\":2,\"switches\":26,\"screen\":17},\"screenMs\":378,\"screenResult\":\"reviewed\",\"retries\":[]}",
+        "AC7 during Vision {\"scanned\":47,\"profileImages\":0,\"otherImages\":0,\"captureCopies\":0,\"scanMs\":119,\"needles\":3}",
+        "Vision microphone continuity [{\"label\":\"start\",\"dropped\":0,\"gaps\":0,\"flushed\":0},{\"label\":\"paced share\",\"dropped\":0,\"gaps\":0,\"flushed\":0},{\"label\":\"full screen\",\"dropped\":0,\"gaps\":0,\"flushed\":0},{\"label\":\"second share\",\"dropped\":0,\"gaps\":0,\"flushed\":0},{\"label\":\"AC7 scan\",\"dropped\":0,\"gaps\":0,\"flushed\":0}]",
+        "Vision smoke passed: source list 105/124/106 ms, display capture 394/404/381 ms, longest main-thread block 23 ms, 1280x800 141943 B, share during playback without gaps, protected window open in another process, zero native window requests, Jarvis windows excluded, full screen reviewed, nothing stored, explained retries 0",
+        "Microphone accounting {\"produced\":639,\"delivered\":639,\"dropped\":0,\"flushed\":0,\"gaps\":0,\"sent\":639,\"suppressed\":0,\"rejected\":0,\"transport\":639}",
+        "AC7 after Stop {\"scanned\":51,\"profileImages\":0,\"otherImages\":0,\"captureCopies\":0,\"scanMs\":22}"
+      ]
+    },
+    {
+      "run": 2,
+      "pass": true,
+      "exitCode": 0,
+      "seconds": 32,
+      "cpuBusyBefore": 14,
+      "quietReached": true,
+      "failure": [],
+      "metrics": [
+        "Mode-switch stress: 225 ms renderer delay, largest scheduled audio gap 0 ms",
+        "Sustained switch stress: largest scheduled audio gap 0.000 ms",
+        "4 appearances in both native windows, 520 buffers played with zero scheduled gaps or playback drops",
+        "Vision paced audio {\"micPackets\":202,\"micDelivered\":202,\"micDropped\":0,\"micGaps\":0,\"micFlushed\":0,\"micQueued\":0,\"micSuppressed\":0,\"micRejected\":0,\"mainCorePercent\":20,\"maxAckMs\":6,\"gapMs\":0,\"buffers\":400,\"peakMainMiB\":190,\"rssDeltaMiB\":14}",
+        "Vision latency {\"listMs\":[74,79,87],\"captureMs\":[405,402,375],\"blockMs\":25,\"wholeFlowBlockMs\":24,\"switchBlockMs\":23,\"blocks\":{\"picker\":20,\"display\":25,\"review\":21,\"send\":4,\"switches\":23,\"screen\":21},\"screenMs\":376,\"screenResult\":\"reviewed\",\"retries\":[]}",
+        "AC7 during Vision {\"scanned\":47,\"profileImages\":0,\"otherImages\":0,\"captureCopies\":0,\"scanMs\":126,\"needles\":3}",
+        "Vision microphone continuity [{\"label\":\"start\",\"dropped\":0,\"gaps\":0,\"flushed\":0},{\"label\":\"paced share\",\"dropped\":0,\"gaps\":0,\"flushed\":0},{\"label\":\"full screen\",\"dropped\":0,\"gaps\":0,\"flushed\":0},{\"label\":\"second share\",\"dropped\":0,\"gaps\":0,\"flushed\":0},{\"label\":\"AC7 scan\",\"dropped\":0,\"gaps\":0,\"flushed\":0}]",
+        "Vision smoke passed: source list 74/79/87 ms, display capture 405/402/375 ms, longest main-thread block 25 ms, 1280x800 141960 B, share during playback without gaps, protected window open in another process, zero native window requests, Jarvis windows excluded, full screen reviewed, nothing stored, explained retries 0",
+        "Microphone accounting {\"produced\":614,\"delivered\":614,\"dropped\":0,\"flushed\":0,\"gaps\":0,\"sent\":614,\"suppressed\":0,\"rejected\":0,\"transport\":614}",
+        "AC7 after Stop {\"scanned\":51,\"profileImages\":0,\"otherImages\":0,\"captureCopies\":0,\"scanMs\":22}",
+        "Execution smoke {\"cancelCloseMs\":46,\"stopCloseMs\":48,\"dialogCloseMs\":34,\"dialogP99\":25,\"dialogMax\":25,\"baselineP99\":20,\"gapMs\":18,\"gapAtMs\":501,\"launch\":\"skipped (not CI)\"}",
+        "Shared lifecycle passed: one stream and connection across mode changes, all 120 buffers played, settings isolated, capture and transport released",
+        "Desktop smoke passed: isolated renderer, voice IPC validation, idle microphone denied, display capture denied, navigation and popups blocked"
+      ]
+    },
+    {
+      "run": 3,
+      "pass": false,
+      "exitCode": 1,
+      "seconds": 26,
+      "cpuBusyBefore": 5,
+      "quietReached": true,
+      "failure": [
+        "AssertionError [ERR_ASSERTION]: continuous within the same floating-point tolerance as switch stress"
+      ],
+      "metrics": [
+        "Mode-switch stress: 225 ms renderer delay, largest scheduled audio gap 0 ms",
+        "Sustained switch stress: largest scheduled audio gap 0.000 ms",
+        "4 appearances in both native windows, 520 buffers played with zero scheduled gaps or playback drops",
+        "Vision paced audio {\"micPackets\":204,\"micDelivered\":204,\"micDropped\":0,\"micGaps\":0,\"micFlushed\":0,\"micQueued\":0,\"micSuppressed\":0,\"micRejected\":0,\"mainCorePercent\":12,\"maxAckMs\":273,\"gapMs\":80.00000000012932,\"buffers\":400,\"peakMainMiB\":186,\"rssDeltaMiB\":12}"
+      ]
+    }
+  ],
+  "passed": 1
+}

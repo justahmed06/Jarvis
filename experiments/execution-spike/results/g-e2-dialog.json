@@ -1,0 +1,25 @@
+{
+  "electron": "45.5.0",
+  "results": {
+    "command": {
+      "response": 0,
+      "closedAfterAbortMs": 62,
+      "openMs": 1509,
+      "ticksWhileOpen": 62,
+      "eventLoopP99Ms": 21,
+      "eventLoopMaxMs": 21
+    },
+    "companion": {
+      "response": 0,
+      "closedAfterAbortMs": 39,
+      "openMs": 1515,
+      "ticksWhileOpen": 64,
+      "eventLoopP99Ms": 25,
+      "eventLoopMaxMs": 27
+    },
+    "preAborted": {
+      "response": 0,
+      "ms": 0
+    }
+  }
+}

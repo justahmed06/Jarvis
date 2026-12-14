@@ -39,6 +39,8 @@ const bridge: JarvisDesktop = {
   clearVision: (...args: []) => ipcRenderer.invoke('vision:clear', ...args),
   getVisionPreview: (...args: [number]) => ipcRenderer.invoke('vision:preview', ...args),
   concealVision: (...args: []) => ipcRenderer.invoke('vision:conceal', ...args),
+  cancelAction: (...args: [string]) => ipcRenderer.invoke('execution:cancel', ...args),
+  clearActionHistory: (...args: []) => ipcRenderer.invoke('execution:clear-history', ...args),
 };
 
 contextBridge.exposeInMainWorld('jarvisDesktop', bridge);

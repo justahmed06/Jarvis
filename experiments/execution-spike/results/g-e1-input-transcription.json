@@ -1,0 +1,62 @@
+{
+  "model": "gemini-3.8-live",
+  "variant": "input",
+  "closed": null,
+  "results": [
+    {
+      "name": "A-spoken-immediate",
+      "start": 741,
+      "events": [
+        {
+          "at": 482,
+          "type": "voice:ACTIVITY_START"
+        },
+        {
+          "at": 4345,
+          "type": "inputTranscription"
+        },
+        {
+          "at": 4345,
+          "type": "voice:ACTIVITY_END"
+        },
+        {
+          "at": 4347,
+          "type": "toolCall",
+          "name": "open_application",
+          "args": {
+            "app": "notepad"
+          },
+          "hasId": true
+        },
+        {
+          "at": 4354,
+          "type": "response-sent"
+        },
+        {
+          "at": 5286,
+          "type": "firstAudio"
+        },
+        {
+          "at": 7203,
+          "type": "turnComplete"
+        }
+      ],
+      "text": "Notepad has been started.",
+      "audioBytes": 92160,
+      "audioWhilePending": 0,
+      "pending": false,
+      "calls": 1,
+      "callAt": 4347,
+      "respondedAt": 4354,
+      "firstAudio": false,
+      "voiceBeforeCall": true,
+      "open": true
+    }
+  ],
+  "log": [
+    "0.74s setup complete gemini-3.8-live",
+    "0.74s say open-notepad",
+    "5.09s toolCall open_application {\"app\":\"notepad\"}",
+    "20.97s scenario A-spoken-immediate {\"calls\":1,\"voiceBeforeCall\":true,\"audioWhilePending\":0,\"text\":\"Notepad has been started.\"}"
+  ]
+}

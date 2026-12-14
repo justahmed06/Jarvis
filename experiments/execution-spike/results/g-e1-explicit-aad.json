@@ -1,0 +1,137 @@
+{
+  "model": "gemini-3.8-live",
+  "variant": "aad",
+  "closed": null,
+  "results": [
+    {
+      "name": "A-spoken-immediate",
+      "start": 777,
+      "events": [
+        {
+          "at": 484,
+          "type": "voice:ACTIVITY_START"
+        },
+        {
+          "at": 4339,
+          "type": "inputTranscription"
+        },
+        {
+          "at": 4339,
+          "type": "voice:ACTIVITY_END"
+        },
+        {
+          "at": 4339,
+          "type": "toolCall",
+          "name": "open_application",
+          "args": {
+            "app": "notepad"
+          },
+          "hasId": true
+        },
+        {
+          "at": 4340,
+          "type": "response-sent"
+        },
+        {
+          "at": 4959,
+          "type": "firstAudio"
+        },
+        {
+          "at": 7001,
+          "type": "turnComplete"
+        }
+      ],
+      "text": "Notepad has been opened.",
+      "audioBytes": 98880,
+      "audioWhilePending": 0,
+      "pending": false,
+      "calls": 1,
+      "callAt": 4340,
+      "respondedAt": 4340,
+      "firstAudio": false,
+      "voiceBeforeCall": true,
+      "open": true
+    },
+    {
+      "name": "D-spoken-cancel",
+      "start": 22965,
+      "events": [
+        {
+          "at": 355,
+          "type": "voice:ACTIVITY_START"
+        },
+        {
+          "at": 3425,
+          "type": "inputTranscription"
+        },
+        {
+          "at": 3426,
+          "type": "voice:ACTIVITY_END"
+        },
+        {
+          "at": 3426,
+          "type": "toolCall",
+          "name": "open_application",
+          "args": {
+            "app": "settings"
+          },
+          "hasId": true
+        },
+        {
+          "at": 5325,
+          "type": "voice:ACTIVITY_START"
+        },
+        {
+          "at": 5331,
+          "type": "toolCallCancellation",
+          "ids": 1
+        },
+        {
+          "at": 5331,
+          "type": "interrupted"
+        },
+        {
+          "at": 5332,
+          "type": "turnComplete"
+        },
+        {
+          "at": 10301,
+          "type": "inputTranscription"
+        },
+        {
+          "at": 10301,
+          "type": "voice:ACTIVITY_END"
+        },
+        {
+          "at": 10301,
+          "type": "firstAudio"
+        },
+        {
+          "at": 14346,
+          "type": "turnComplete"
+        }
+      ],
+      "text": "Very well. I have cancelled the request to open Settings.",
+      "audioBytes": 193923,
+      "audioWhilePending": 0,
+      "pending": false,
+      "calls": 1,
+      "callAt": 3426,
+      "cancelledAt": 5331,
+      "firstAudio": false,
+      "voiceBeforeCall": true,
+      "open": true
+    }
+  ],
+  "log": [
+    "0.78s setup complete gemini-3.8-live",
+    "0.78s say open-notepad",
+    "5.12s toolCall open_application {\"app\":\"notepad\"}",
+    "20.96s scenario A-spoken-immediate {\"calls\":1,\"voiceBeforeCall\":true,\"audioWhilePending\":0,\"text\":\"Notepad has been opened.\"}",
+    "22.97s say open-settings",
+    "26.39s toolCall open_application {\"app\":\"settings\"}",
+    "27.90s say never-mind",
+    "28.30s toolCallCancellation",
+    "55.02s scenario D-spoken-cancel {\"calls\":1,\"voiceBeforeCall\":true,\"audioWhilePending\":0,\"text\":\"Very well. I have cancelled the request to open Settings.\"}"
+  ]
+}
