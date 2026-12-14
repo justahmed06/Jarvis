@@ -11,10 +11,16 @@ const { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync }
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
-async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calculator'] } = {}) {
+// createNativeOps must be the real factory. The desktop smoke replaces the module export with test doubles, so it
+// passes the original explicitly; the probe refuses to run on anything but the real launcher.
+async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calculator'], createNativeOps } = {}) {
   const execution = require(path.join(build, 'desktop-main/execution.cjs'));
   const launch = require(path.join(build, 'desktop-main/windows-launch.cjs'));
-  const real = launch.createNativeOps();
+  const create = createNativeOps ?? launch.createNativeOps;
+  const real = create();
+  const notepad = await real.resolve(launch.catalogEntry('notepad'));
+  const system32 = path.win32.join(process.env.SystemRoot ?? '', 'System32').toLowerCase() + '\\';
+  if (!notepad || !notepad.file.toLowerCase().startsWith(system32)) throw new Error('the native probe needs the real launcher');
   const results = { elevation: await real.elevation(), apps: [], race: null };
   if (results.elevation === 'unknown') throw new Error('whoami mandatory label was not parsed');
 
@@ -75,7 +81,7 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
     mkdirSync(folder, { recursive: true });
     const exe = path.join(folder, 'Code.exe');
     copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), exe);
-    const raceOps = launch.createNativeOps({ ...process.env, LOCALAPPDATA: local, ProgramFiles: empty, 'ProgramFiles(x86)': empty, ProgramW6432: empty });
+    const raceOps = create({ ...process.env, LOCALAPPDATA: local, ProgramFiles: empty, 'ProgramFiles(x86)': empty, ProgramW6432: empty });
     let spawned = 0;
     let snapshots = 0;
     const ops = {

@@ -1163,7 +1163,7 @@ async function smokeActions({ contents, snapshot, click }) {
   // Real launcher on CI only, where the runner is disposable: the production controller with the real launcher and
   // process queries, a replayed call id, and an executable removed during the pre-launch snapshot.
   let launch = 'skipped (not CI)';
-  if (process.env.CI) launch = await require('./execution-native-probe.cjs').probe({ build: desktopBuild, apps: ['notepad'] });
+  if (process.env.CI) launch = await require('./execution-native-probe.cjs').probe({ build: desktopBuild, apps: ['notepad'], createNativeOps: realNativeOps });
   console.log('Execution smoke', JSON.stringify({ cancelCloseMs: Math.round(cancelCloseMs), stopCloseMs: Math.round(stopCloseMs), dialogCloseMs: Math.round(dialogCloseMs), dialogP99: Math.round(dialogP99), launch }));
 }
 
