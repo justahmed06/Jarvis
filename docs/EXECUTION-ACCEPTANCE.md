@@ -76,6 +76,14 @@ Corrections are on PR #10 after `bf8b50e`. Each finding first got a regression t
 | P2-01: call identity and completion | Call ids are de-duplicated per session (replays ignored). A withdrawn call never gets a response, even after launch, and history keeps the real evidence. Finalization is idempotent. | Unit: replay while pending, replay after completion, withdrawal after spawn, rejection after cancellation (4 cases). Smoke: replayed finished and pending ids. | Unit and smoke pass. Native: a replayed id caused no second launch or response (Notepad, Calculator). |
 | P2-02: expiry wording and warm latency | A post-approval overrun reports `timed_out` ("The user approved… could not finish its checks… within five seconds"). The pre-launch snapshot uses `tasklist` without `/V`. An already-running app is verified for 1.2 s instead of 10 s. | Unit: `timed_out` vs `expired`, the existing-process budget, and the snapshot without titles (3 cases). | Native on this EliteBook, standard user: Notepad cold 1125 ms `started_window_detected`, warm 1821 ms `already_running`. Calculator cold 964 ms, warm 1214 ms. The review measured 12–18 s for warm Notepad. |
 
+Hosted Windows CI ([run 49404807189](https://github.com/justahmed06/Jarvis/actions/runs/49404807189), commit `942fa77`, elevated runner) passed all 291 unit tests and the full desktop smoke:
+- Real dialog through the production path: Gemini cancellation closed it in 27 ms and Stop in 29 ms, and both Jarvis windows stayed enabled.
+- Native probe through the production controller and the real launcher:
+  - Notepad cold: `started_window_detected`, 426 ms
+  - Notepad warm: `already_running`, 440 ms
+  - replayed call id: no second launch or response
+  - executable moved away during the snapshot: `unavailable`, 0 spawns
+
 All native timings run from the approval promise to the tool response. They are single observations, not spoken-result latency or p95.
 
 Remaining owner checks after remediation:
