@@ -15,7 +15,7 @@ Start grants microphone access and streams audio to Google. Use Mute to pause tr
 
 ## Architecture and privacy
 
-Electron main owns credentials, provider transport and permission decisions. A sandboxed React renderer handles local audio through Web Audio and a capture worklet. A narrow preload validates the communication boundary together with sender checks in main. The desktop loads bundled assets and starts without the legacy HTTP service. Screen capture and privileged desktop actions are disabled. Jarvis keeps raw conversation audio in memory during the session. Provider-side handling is governed by the Google account and service terms. [Trust boundary](docs/ADR-001-DESKTOP-TRUST-BOUNDARY.md)
+Electron main owns credentials, provider transport and permission decisions. A sandboxed React renderer handles local audio through Web Audio and a capture worklet. A narrow preload validates the communication boundary together with sender checks in main. The desktop loads bundled assets and starts without the legacy HTTP service. Privileged desktop actions are disabled. Screen context is opt-in per request: choose a screen or window under **Live Context → Share screen**, review the preview and press **Share with Gemini** to add one still image to the current conversation. Jarvis never captures in the background or stores screenshots. Clear removes Jarvis's local copy only; it does not erase what Gemini received, so use Stop or Reconnect for a fresh context. [Screen awareness](docs/ADR-003-SCREEN-AWARENESS.md) Jarvis keeps raw conversation audio in memory during the session. Provider-side handling is governed by the Google account and service terms. [Trust boundary](docs/ADR-001-DESKTOP-TRUST-BOUNDARY.md)
 
 The browser prototype uses React, Vite, Express, Zod and the Google Gen AI SDK for screenshot planning and in-memory tasks and notes. It has separate setup, approval and network exposure considerations. [Browser workflow](docs/BROWSER_WORKFLOW.md)
 
@@ -32,7 +32,7 @@ npm.cmd run test:desktop
 npm.cmd audit --omit=dev --audit-level=high
 ```
 
-The December beta sequence is shared session and window lifecycle, Command Center and Companion layouts, then settings and hardware acceptance. A distributable installer, authorized screen context, native actions and additional intelligence providers require their own implementation and verification.
+The December beta sequence is shared session and window lifecycle, Command Center and Companion layouts, then settings and hardware acceptance. A distributable installer, native actions and additional intelligence providers require their own implementation and verification.
 
 Jarvis began at MLH Hack Day at SZABIST Karachi in November 2026. Google Antigravity and Claude/Gemini coding assistants supported development of the original browser prototype.
 

@@ -31,6 +31,14 @@ const bridge: JarvisDesktop = {
     ipcRenderer.on('voice:event', receive);
     return () => ipcRenderer.removeListener('voice:event', receive);
   },
+  listVisionSources: (...args: []) => ipcRenderer.invoke('vision:list', ...args),
+  captureVision: (...args: [string]) => ipcRenderer.invoke('vision:capture', ...args),
+  visionPreviewReady: (...args: [number]) => ipcRenderer.invoke('vision:ready', ...args),
+  shareVision: (...args: [number, string]) => ipcRenderer.invoke('vision:share', ...args),
+  cancelVision: (...args: []) => ipcRenderer.invoke('vision:cancel', ...args),
+  clearVision: (...args: []) => ipcRenderer.invoke('vision:clear', ...args),
+  getVisionPreview: (...args: [number]) => ipcRenderer.invoke('vision:preview', ...args),
+  concealVision: (...args: []) => ipcRenderer.invoke('vision:conceal', ...args),
 };
 
 contextBridge.exposeInMainWorld('jarvisDesktop', bridge);

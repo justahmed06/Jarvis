@@ -1,0 +1,10 @@
+noise-1mib.jpg 1.9s FRAME 1040010 bytes
+noise-1mib.jpg 6.9s ASK "In five words or fewer, describe the image I shared."
+noise-1mib.jpg 9.1s A1 "Visual static." open=true
+noise-1mib.jpg 172.1s ASK "Still connected? Reply in three words."
+noise-1mib.jpg 174.3s A2 "Systems are online." open=true secondsAfterFrame=172
+fixture.jpg 1.8s FRAME 41598 bytes
+fixture.jpg 6.8s ASK "In five words or fewer, describe the image I shared."
+fixture.jpg 10.0s A1 "Orchard Ledger software interface." open=true
+fixture.jpg 171.8s ASK "Still connected? Reply in three words."
+fixture.jpg 173.8s A2 "I am connected." open=true secondsAfterFrame=172

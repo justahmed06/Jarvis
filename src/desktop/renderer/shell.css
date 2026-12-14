@@ -243,3 +243,24 @@ h1 { font-size: 1.17rem; font-weight: 600; }
 @media (max-height: 540px) {
   .stage > .orb { width: min(100%, 248px, 56dvh); }
 }
+.vision-card .vision-message { color: #ffd1cb; font-size: .84rem; margin: 6px 0; }
+.vision-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+.vision-actions .action { min-height: 30px; padding: 0 10px; font-size: .85rem; }
+.vision-sources { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 7px; max-height: 300px; overflow: auto; }
+.vision-source {
+  width: 100%; display: grid; gap: 3px; padding: 5px; text-align: left;
+  background: #101b29; border: 1px solid #2b3d52; border-radius: 8px;
+}
+.vision-source:hover { background: #172638; border-color: #63899d; }
+.vision-source .vision-thumb, .vision-thumb-missing { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #05090f; border-radius: 4px; display: block; }
+.vision-source-name { font-size: .8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vision-source small { color: var(--text-muted); font-size: .72rem; }
+.vision-preview { margin: 8px 0 0; }
+.vision-preview canvas { display: block; width: 100%; max-height: 220px; object-fit: contain; background: #05090f; border: 1px solid #2b3d52; border-radius: 6px; }
+.vision-preview figcaption { color: var(--text-muted); font-size: .75rem; margin-top: 4px; }
+.vision-disclosure { margin-top: 6px; font-size: .8rem; }
+.vision-chip { font-size: .75rem; color: #a1f5ef; border: 1px solid #3f7f88; border-radius: 999px; padding: 1px 8px; }
+.companion-vision { display: flex; align-items: center; justify-content: space-between; gap: 7px; margin-top: 8px; font-size: .8rem; color: var(--text-muted); }
+.companion-vision span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.companion-vision .action { min-height: 26px; padding: 0 8px; font-size: .8rem; }
+.stage-controls .vision-chip { display: inline-block; margin-top: 6px; }
