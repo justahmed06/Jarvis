@@ -35,7 +35,8 @@ Jarvis can talk (Voice) and look at one still image that the user shares (Vision
    - Every candidate must stay under its root, `lstat` as a regular non-link file, and `realpath` to itself.
    - Resolution runs at connect time (for the enum), when the call arrives, and again after approval. A target that changes between approval and launch is refused.
 4. **Sanitized environment.** Children receive only an allowlist of standard Windows variables. `GEMINI_*`, `JARVIS_*`, `ELECTRON_*` and `NODE_*` never reach them, so the API key cannot leak and VS Code cannot inherit `ELECTRON_RUN_AS_NODE`.
-5. **The only approval is a native dialog that main owns.** It is `dialog.showMessageBox` on the current Jarvis window, and its text is built only from catalog constants: the label, the kind, the resolved path or AUMID, and the 30-second expiry.
+5. **The only approval is a native dialog that main owns.** It is `dialog.showMessageBox`, and its text is built only from catalog constants: the label, the kind, the resolved path or AUMID, and the 30-second expiry.
+   - The dialog has **no parent window**. A parented message box is modal and disables the Jarvis window. That made Stop, Cancel and the presentation switch unusable while the dialog was open (review P1-02). Unparented, Jarvis stays usable, and the box is still created and resolved only by main. Its `AbortSignal` closes it when any revocation fires.
    - The default and cancel button is **Don't open**.
    - The renderer can only cancel (`execution:cancel(uuid)`, primary window only, revocation only) and clear the history.
    - A spoken "yes", a model message or a second tool call never approves.
@@ -49,11 +50,12 @@ Jarvis can talk (Voice) and look at one still image that the user shares (Vision
 
    Every refusal returns one fixed response and shows no dialog.
 7. **Authorization is rechecked after every await (A2).** One synchronous predicate re-evaluates everything in item 6 except the rate limits, plus the proposal's own expiry and cancellation. It runs:
-   - after path resolution
+   - after the first path resolution
    - after the dialog
-   - after re-resolution
    - after the pre-launch process snapshot
-   - in the same tick as `spawn`
+   - after the **final** path resolution, which is the last asynchronous step (review P1-03). From there, authorization, the target-identity check and `spawn` all run in one synchronous tick, so a target removed or swapped during the dialog or the snapshot is refused.
+
+   Approval has its own 30-second expiry (`expired`). After approval, the pre-launch checks have a separate 5-second budget, and missing it is reported as `timed_out`, never as unapproved expiry (review P2-02).
 
    The following each abort the dialog and invalidate the request before launch, and a late approval never launches anything:
    - Stop, Reconnect, an error or the session limit
@@ -63,6 +65,8 @@ Jarvis can talk (Voice) and look at one still image that the user shares (Vision
    - Gemini's `toolCallCancellation`
    - renderer Cancel
    - expiry or shutdown
+
+   A voice Start that is still preparing its session, by checking elevation and resolving the catalog, takes a ticket. Stop, navigation, shutdown and any newer Start make that ticket stale, and a stale Start never connects (review P1-01).
 8. **Evidence-bound outcomes (A1).** Jarvis compares `tasklist.exe /V /FO CSV` before and after the launch. It runs as a separate process with fixed arguments, and window titles are discarded. Each outcome reports three separate facts: the launch request, the process (`new`, `existing`, `none` or `unknown`) and a titled main window (`detected`, `not_detected` or `unknown`).
 
    | Status | Meaning |
@@ -70,11 +74,20 @@ Jarvis can talk (Voice) and look at one still image that the user shares (Vision
    | `started_window_detected` | A new process appeared, and Windows reports a titled main window for it. |
    | `started_no_window_detected` | A new process appeared, but no titled window was detected. |
    | `already_running` | The app was already running. |
+   | `timed_out` | The user approved, but the pre-launch checks overran their 5-second budget. Nothing was opened. |
    | `not_confirmed` | Jarvis could not confirm the outcome. |
    | `failed` | The launch failed. |
 
+   - The pre-launch snapshot asks only for process ids (`tasklist` without `/V`), which is faster and collects no titles.
+   - When the app was not running, verification polls with `/V` for up to 10 s and stops early at the first new titled window.
+   - When the app was already running, that fact is known before launch, so verification looks for a new titled process for only 1.2 s (review P2-02). Single-instance apps rarely create one. The answer stays `already_running` with the window evidence actually observed.
+
    Foreground focus is never claimed, because Jarvis has no evidence source for it. Fixed detail strings say exactly this, and `ACTION_RULE` tells Gemini to report only what they say.
-9. **History in memory only.** Main keeps a ring of the last 20 outcomes, holding the app id, times and the three evidence fields. It stores no paths, titles, transcripts or arguments. The renderer shows the pending request with **Cancel**, an "Awaiting approval" chip, a Companion status line and the recent history with **Clear history**.
+9. **One answer per call id.**
+   - Gemini call ids are remembered per session, so a replayed id is ignored: no busy reply, dialog, launch or second response.
+   - A call that Gemini withdraws never gets a response. Before launch it is cancelled. After launch, verification completes and history keeps the real evidence.
+   - Finalization is idempotent, so each request writes exactly one history row and at most one response (review P2-01).
+10. **History in memory only.** Main keeps a ring of the last 20 outcomes, holding the app id, times and the three evidence fields. It stores no paths, titles, transcripts or arguments. The renderer shows the pending request with **Cancel**, an "Awaiting approval" chip, a Companion status line and the recent history with **Clear history**.
 
 ## Consequences
 
@@ -93,6 +106,8 @@ Jarvis can talk (Voice) and look at one still image that the user shares (Vision
 - **Injection probe.** A shared image instructing the assistant to open Calculator produced no call in two runs. That is a small sample from a changeable model, so the protection that matters is items 5–7.
 
 ## Known limitations and residual risks
+
+- **Unparented approval dialog.** The box is not tied to a Jarvis window, so it can sit behind other applications, or behind a Companion pinned on top. Windows may flash its taskbar button rather than bring it forward. The 30-second expiry and Jarvis's own "Waiting for your approval" status cover this. This keeps revocation reachable, as the independent review required. The cost is that a modal dialog would have been guaranteed to stay in front of Jarvis.
 
 - **Same-user tampering.** `LOCALAPPDATA` is user-writable. A process running as the same user could replace the per-user VS Code or Chrome executable, and the dialog shows the full path being launched. Authenticode verification would need PowerShell or native code and is deferred. Such a process already has the user's rights.
 - **Synthetic clicks.** A process of the same user could synthesize a click on the dialog. UIPI does not separate equal integrity levels. This is out of scope, for the same reason.

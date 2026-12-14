@@ -26,6 +26,13 @@ This is the approved plan, kept as it was approved on 15 December 2026 with amen
 - **Presentation switch:** switching between Command Center and Companion invalidates a pending request, because the dialog belongs to the window being hidden.
 - **Visible text:** the Control Panel switch reads "Let Jarvis offer to open apps", and the change takes effect at the next Start.
 - **Not done:** the planned `liveVoice.test.ts` extensions are in the new `live-actions.test.ts`. The pre-existing typed-field `voiceActivityType` read in barge-in handling is left unchanged. See ADR-004.
+- **Independent review of `bf8b50e`** (five findings, all remediated; see [EXECUTION-ACCEPTANCE.md](EXECUTION-ACCEPTANCE.md)):
+  - Stop, navigation, shutdown and a newer Start cancel a Start that is still preparing.
+  - The approval dialog is unparented, so revocation stays reachable.
+  - The final path resolution follows the process snapshot.
+  - Call ids are de-duplicated per session, withdrawn calls are never answered, and finalization is idempotent.
+  - A post-approval overrun reports `timed_out`.
+  - The pre-launch snapshot omits titles, and an already-running app is verified for 1.2 s.
 - **Smoke:** a real Notepad launch through the production launcher runs only when `CI` is set. The smoke closes only the new process it started.
 
 ---

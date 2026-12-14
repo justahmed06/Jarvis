@@ -12,6 +12,7 @@ import { configureWindowsCapture, WindowProtection } from './window-protection.c
 import { displaysOnly, VISION_TOKEN, VisionController } from './vision.cjs';
 import { actionDeclaration, ExecutionController, showApproval } from './execution.cjs';
 import { createNativeOps, type Elevation } from './windows-launch.cjs';
+import { StartGuard } from './start-guard.cjs';
 
 const settingsUrl = 'jarvis://desktop/settings.html';
 const scheme = 'jarvis';
@@ -107,6 +108,9 @@ async function start(): Promise<void> {
     changed: () => publish(),
   });
   // Operation Execution (ADR-004): approval-gated launching of catalog applications.
+  const starts = new StartGuard();
+  // Every stop also cancels a Start that is still preparing its session.
+  const stopVoice = () => { starts.cancel(); voice.stop(); };
   let desktopLocked = false;
   let actionsDeclared = false;
   let elevation: Elevation | 'checking' = 'checking';
@@ -125,11 +129,8 @@ async function start(): Promise<void> {
     // Fail closed, as Vision does: a locked or unknown desktop state denies actions.
     locked: () => desktopLocked || ['locked', 'unknown'].includes(powerMonitor.getSystemIdleState(1)),
     userSpoke: (id, withinMs) => voice.userSpoke(id, withinMs),
-    confirm: (request, signal) => {
-      const parent = presentation.window;
-      return parent.isDestroyed() ? Promise.resolve(false)
-        : showApproval({ showMessageBox: (window: BaseWindow, options) => dialog.showMessageBox(window, options) }, parent, request, signal);
-    },
+    // Unparented on purpose (review P1-02): Stop, Cancel and the presentation switch stay usable while it is open.
+    confirm: (request, signal) => showApproval({ showMessageBox: options => dialog.showMessageBox(options) }, request, signal),
     respond: (id, callId, response) => { voice.respondTool(id, callId, response); },
     declared: () => actionsDeclared && voice.snapshot().provider === 'live',
     changed: () => publish(),
@@ -309,13 +310,15 @@ async function start(): Promise<void> {
   handle('voice:start', noArgs, async () => {
     const busy = () => ['connecting', 'live'].includes(voice.snapshot().provider);
     if (busy()) return;
+    // Review P1-01: Stop, navigation, shutdown or a newer Start during the awaits below cancels this Start.
+    const current = starts.begin();
     let selected = preferences.current;
     // The function and its enum are fixed when the session connects. Absent when actions are off or unverified.
     let actions: { declaration: object } | undefined;
     if (selected.actions) {
       await elevationChecked;
       const available = elevation === 'standard' ? await execution.available() : [];
-      if (busy()) return;
+      if (!current() || busy() || !primary) return;
       selected = preferences.current;
       if (selected.actions && available.length) actions = { declaration: actionDeclaration(available) };
     }
@@ -327,7 +330,7 @@ async function start(): Promise<void> {
   // Revocation only. No channel can approve or launch an action.
   handle('execution:cancel', isActionId, id => execution.cancel(id));
   handle('execution:clear-history', noArgs, () => execution.clearHistory());
-  handle('voice:stop', noArgs, () => voice.stop());
+  handle('voice:stop', noArgs, () => stopVoice());
   handle('voice:mute', (args): args is [number, boolean] => args.length === 2 && isId(args[0]) && typeof args[1] === 'boolean',
     (id: number, muted: boolean) => voice.mute(id, muted));
   handle('voice:interrupt', oneId, (id: number) => voice.interrupt(id));
@@ -389,7 +392,7 @@ async function start(): Promise<void> {
   screen.on('display-removed', presentation.recoverPosition);
   screen.on('display-metrics-changed', presentation.recoverPosition);
   contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) voice.stop();
+    if (isMainFrame && !isSameDocument) stopVoice();
   });
   contents.on('render-process-gone', () => presentation.window.destroy());
   function shutdown() {
@@ -400,7 +403,7 @@ async function start(): Promise<void> {
     screen.removeListener('display-removed', presentation.recoverPosition);
     screen.removeListener('display-metrics-changed', presentation.recoverPosition);
     execution.shutdown();
-    voice.stop();
+    stopVoice();
     if (!contents.isDestroyed()) contents.close();
     if (!command.isDestroyed()) command.destroy();
     if (!companion.isDestroyed()) companion.destroy();

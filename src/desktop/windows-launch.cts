@@ -141,15 +141,18 @@ function csvRow(line: string): string[] | null {
   return line.slice(1, -1).split('","');
 }
 
-/** Parses `tasklist /V /FO CSV /NH` output into PIDs and a has-window flag. Window titles are discarded here. */
-export function parseTasklist(stdout: string, image: string): ProcessSample[] {
+/**
+ * Parses `tasklist [/V] /FO CSV /NH` output into PIDs and a has-window flag. Window titles are discarded here.
+ * Without /V (verbose false) there is no title column, so no window is ever reported.
+ */
+export function parseTasklist(stdout: string, image: string, verbose = true): ProcessSample[] {
   const samples: ProcessSample[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     const row = csvRow(line.trim());
-    if (!row || row.length < 9 || !same(row[0], image)) continue;
+    if (!row || row.length < (verbose ? 9 : 5) || !same(row[0], image)) continue;
     const pid = Number(row[1]);
     if (!Number.isSafeInteger(pid) || pid <= 0) continue;
-    samples.push({ pid, window: row[row.length - 1] !== 'N/A' && row[row.length - 1] !== '' });
+    samples.push({ pid, window: verbose && row[row.length - 1] !== 'N/A' && row[row.length - 1] !== '' });
   }
   return samples;
 }
@@ -167,8 +170,11 @@ export function parseElevation(stdout: string): Elevation {
 /** The native operations Execution needs. Tests and the smoke substitute these. */
 export interface NativeOps {
   resolve(entry: CatalogEntry): Promise<LaunchTarget | null>;
-  /** Null when Windows could not be queried. */
-  observe(image: string): Promise<ProcessSample[] | null>;
+  /**
+   * Null when Windows could not be queried. With windows false, Jarvis asks only for process ids (faster, no window
+   * titles); every sample then reports window false.
+   */
+  observe(image: string, options?: { windows: boolean }): Promise<ProcessSample[] | null>;
   /** Starts the process synchronously; resolves true once Windows accepted it. */
   spawn(target: LaunchTarget): Promise<boolean>;
   elevation(): Promise<Elevation>;
@@ -188,10 +194,10 @@ export function createNativeOps(env: NodeJS.ProcessEnv = process.env): NativeOps
   });
   return {
     resolve: entry => resolveLaunch(entry, env),
-    async observe(image) {
+    async observe(image, options = { windows: true }) {
       if (!/^[A-Za-z0-9_.-]{1,64}\.exe$/.test(image)) return null;
-      const stdout = await query('tasklist.exe', ['/V', '/FO', 'CSV', '/NH', '/FI', `IMAGENAME eq ${image}`]);
-      return stdout === null ? null : parseTasklist(stdout, image);
+      const stdout = await query('tasklist.exe', [...(options.windows ? ['/V'] : []), '/FO', 'CSV', '/NH', '/FI', `IMAGENAME eq ${image}`]);
+      return stdout === null ? null : parseTasklist(stdout, image, options.windows);
     },
     spawn(target) {
       return new Promise(resolve => {

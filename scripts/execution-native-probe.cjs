@@ -1,0 +1,106 @@
+// Native verification for Operation Execution (review of bf8b50e). Test tooling only; production never loads it.
+// Drives the production ExecutionController with the real Windows launcher and process queries, with approval
+// replaced by an automatic "Open" (the native dialog is covered separately by the desktop smoke). It:
+//  1. launches each requested app that is NOT already running (it never touches the user's running apps),
+//  2. requests it again while the probe's own instance runs (warm, already-running path),
+//  3. replays a finished call id (no second launch or response),
+//  4. races final executable validation on a real file system: the target is removed during the pre-launch
+//     snapshot and must not be launched.
+// It closes only processes it started. Results hold timings and statuses only.
+const { copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+
+async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calculator'] } = {}) {
+  const execution = require(path.join(build, 'desktop-main/execution.cjs'));
+  const launch = require(path.join(build, 'desktop-main/windows-launch.cjs'));
+  const real = launch.createNativeOps();
+  const results = { elevation: await real.elevation(), apps: [], race: null };
+  if (results.elevation === 'unknown') throw new Error('whoami mandatory label was not parsed');
+
+  const controller = (ops, responses) => new execution.ExecutionController({
+    ops, enabled: () => 'enabled', liveSession: () => 1, visible: () => true, locked: () => false, userSpoke: () => true,
+    confirm: async () => true, respond: (_session, id, response) => responses.push({ id, response, at: performance.now() }), changed() {},
+  });
+  const waitFor = async (check, label, ms = 20_000) => {
+    const end = Date.now() + ms;
+    while (!check()) {
+      if (Date.now() > end) throw new Error('Timed out: ' + label);
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  };
+
+  for (const id of apps) {
+    const entry = launch.catalogEntry(id);
+    const baseline = await real.observe(entry.image, { windows: false });
+    if (!baseline) throw new Error('tasklist failed for ' + id);
+    if (baseline.length) { results.apps.push({ app: id, skipped: 'already running before the probe' }); continue; }
+    const responses = [];
+    let spawns = 0;
+    const ops = { ...real, spawn: target => { spawns++; return real.spawn(target); } };
+    const control = controller(ops, responses);
+    const ask = async callId => {
+      const started = performance.now();
+      control.handleCalls(1, [{ id: callId, name: 'open_application', args: { app: id } }]);
+      await waitFor(() => responses.some(entry => entry.id === callId), id + ' ' + callId);
+      const { response, at } = responses.find(entry => entry.id === callId);
+      return { status: response.status, process: response.process, window: response.window, ms: Math.round(at - started) };
+    };
+    const record = { app: id };
+    try {
+      record.cold = await ask('cold');
+      record.warm = await ask('warm');
+      control.handleCalls(1, [{ id: 'cold', name: 'open_application', args: { app: id } }]);
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      record.replay = { spawns, responses: responses.length };
+      if (spawns !== 2 || responses.length !== 2) throw new Error(`${id}: a replayed call id launched or answered again`);
+    } finally {
+      const after = (await real.observe(entry.image, { windows: false })) ?? [];
+      for (const sample of after) if (!baseline.some(old => old.pid === sample.pid)) { try { process.kill(sample.pid); } catch { /* exited */ } }
+    }
+    results.apps.push(record);
+  }
+
+  // Executable validation race on a real file system. LOCALAPPDATA points at a temporary folder holding a copy of
+  // whoami.exe named Code.exe (harmless if it ever ran). Program Files is pointed at an empty folder so only the
+  // temporary candidate exists. The file is moved away during the pre-launch snapshot.
+  const root = mkdtempSync(path.join(tmpdir(), 'jarvis-execution-race-'));
+  try {
+    const empty = path.join(root, 'empty');
+    const local = path.join(root, 'local');
+    const folder = path.join(local, 'Programs', 'Microsoft VS Code');
+    mkdirSync(empty);
+    mkdirSync(folder, { recursive: true });
+    const exe = path.join(folder, 'Code.exe');
+    copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), exe);
+    const raceOps = launch.createNativeOps({ ...process.env, LOCALAPPDATA: local, ProgramFiles: empty, 'ProgramFiles(x86)': empty, ProgramW6432: empty });
+    let spawned = 0;
+    let snapshots = 0;
+    const ops = {
+      ...raceOps,
+      spawn: target => { spawned++; return raceOps.spawn(target); },
+      observe: async (image, options) => {
+        const sample = await raceOps.observe(image, options);
+        if (snapshots++ === 0) renameSync(exe, exe + '.moved'); // removed after approval, during the snapshot
+        return sample;
+      },
+    };
+    const target = await raceOps.resolve(launch.catalogEntry('vscode'));
+    if (!target || target.file.toLowerCase() !== exe.toLowerCase()) throw new Error('race fixture did not resolve to the temporary executable');
+    const responses = [];
+    controller(ops, responses).handleCalls(1, [{ id: 'race', name: 'open_application', args: { app: 'vscode' } }]);
+    await waitFor(() => responses.length === 1, 'race response');
+    results.race = { status: responses[0].response.status, launch: responses[0].response.launch, spawned };
+    if (spawned !== 0 || responses[0].response.status !== 'unavailable') throw new Error('an executable removed during the snapshot was launched');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  return results;
+}
+
+module.exports = { probe };
+if (require.main === module) {
+  probe({ apps: process.argv.slice(2).length ? process.argv.slice(2) : undefined })
+    .then(result => { console.log('Execution native probe', JSON.stringify(result)); })
+    .catch(error => { console.error(error); process.exitCode = 1; });
+}

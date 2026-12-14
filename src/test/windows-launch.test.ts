@@ -129,7 +129,14 @@ describe('no shell surface (AC-E4)', () => {
     expect(launcher.match(/= spawn\(/g)).toHaveLength(1);
     expect(launcher).toContain('= spawn(target.file, [...target.args], {');
     expect(launcher.match(/\bexecFile\(/g)).toHaveLength(1);
-    expect(launcher).toContain("query('tasklist.exe', ['/V', '/FO', 'CSV', '/NH', '/FI', `IMAGENAME eq ${image}`])");
+    expect(launcher).toContain("query('tasklist.exe', [...(options.windows ? ['/V'] : []), '/FO', 'CSV', '/NH', '/FI', `IMAGENAME eq ${image}`])");
     expect(launcher).toContain("query('whoami.exe', ['/groups', '/fo', 'csv', '/nh'])");
+  });
+});
+
+describe('review remediation: fast process snapshot', () => {
+  it('reads PIDs from non-verbose tasklist output without inventing windows', () => {
+    const stdout = '"Notepad.exe","4120","Console","1","52,112 K"\r\n"Notepad.exe","5120","Console","1","1 K"\r\n';
+    expect(parseTasklist(stdout, 'Notepad.exe', false)).toEqual([{ pid: 4120, window: false }, { pid: 5120, window: false }]);
   });
 });

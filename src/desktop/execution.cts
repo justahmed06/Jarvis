@@ -18,9 +18,17 @@ export const EXECUTION_LIMITS = {
   approvalMs: 30_000,
   /** After approval: re-resolution and the pre-launch process snapshot must finish within this budget. */
   prelaunchMs: 5_000,
+  /** Verification budget when no instance was running before launch. */
   verifyMs: 10_000,
+  /**
+   * Verification budget when the application was already running. "Already running" is known from the pre-launch
+   * snapshot; this short window only looks for a new titled process, which single-instance apps rarely create.
+   */
+  existingMs: 1_200,
   /** Observation times after launch acceptance. Early exit when a new process shows a titled window. */
   polls: [300, 700, 1_200, 2_000, 3_000, 4_500, 6_500, 8_500, 10_000],
+  /** Call ids remembered per session for de-duplication. */
+  callIds: 512,
   /** User voice activity must have been reported this recently when the call arrives (A6). */
   userSpeechMs: 15_000,
   ratePerMinute: 4,
@@ -31,7 +39,7 @@ export const EXECUTION_LIMITS = {
 
 export type Outcome =
   | 'started_window_detected' | 'started_no_window_detected' | 'already_running' | 'not_confirmed' | 'failed'
-  | 'declined' | 'expired' | 'cancelled' | 'unavailable' | 'refused' | 'busy';
+  | 'declined' | 'expired' | 'timed_out' | 'cancelled' | 'unavailable' | 'refused' | 'busy';
 export type RefusalReason = 'unknown_function' | 'invalid_request' | 'disabled' | 'hidden' | 'locked' | 'elevated'
   | 'not_requested' | 'rate_limited' | 'cooldown';
 export type CancelReason = 'cancelled' | 'session' | 'locked' | 'hidden' | 'disabled' | 'shutdown';
@@ -58,6 +66,7 @@ function detail(status: Outcome, label: string, extra: { window?: boolean; reaso
     case 'failed': return `Windows did not start ${label}. Nothing was opened.`;
     case 'declined': return `The user chose not to open ${label}. Nothing was opened.`;
     case 'expired': return `Nobody approved opening ${label} within thirty seconds. Nothing was opened.`;
+    case 'timed_out': return `The user approved opening ${label}, but Jarvis could not finish its checks before launch within five seconds, so it did not start ${label}. Nothing was opened.`;
     case 'cancelled': return `The request to open ${label} was cancelled before launch. Nothing was opened.`;
     case 'unavailable': return `${label} is not installed where Jarvis expects it. Nothing was opened.`;
     case 'busy': return 'Another request is already waiting for the user. Nothing was opened.';
@@ -126,8 +135,11 @@ interface Proposal {
   expiresAt: number;
   abort: AbortController;
   timer?: ReturnType<typeof setTimeout>;
-  invalid?: CancelReason | 'expired';
+  invalid?: CancelReason | 'expired' | 'timed_out';
+  /** No response may be sent: already answered, or Gemini withdrew the call. */
   answered: boolean;
+  /** Set once by finish(); later finish attempts are ignored (idempotent finalization). */
+  done: boolean;
   /** Set in the tick that calls spawn. From then on the launch has happened and cannot be invalidated. */
   spawned: boolean;
 }
@@ -138,6 +150,9 @@ export class ExecutionController {
   private recent: number[] = [];
   private declines = 0;
   private lastDecline = 0;
+  /** Gemini call ids already handled in callSession. A replayed id is ignored: no dialog, launch or second response. */
+  private callSession = 0;
+  private callIds = new Set<string>();
   private readonly now: () => number;
   private readonly wait: (ms: number) => Promise<void>;
 
@@ -176,6 +191,7 @@ export class ExecutionController {
   private handleCall(sessionId: number, call: ToolCall) {
     if (typeof call.id !== 'string' || !call.id || call.id.length > 256) return; // Unanswerable: nothing to execute.
     if (sessionId !== this.options.liveSession()) return;
+    if (!this.remember(sessionId, call.id)) return;
     const refuse = (reason: RefusalReason, app?: AppId) =>
       this.answer(sessionId, call.id!, { status: 'refused', ...(app ? { app } : {}), ...NOTHING, reason, detail: detail('refused', '', { reason }) });
     if (call.name !== ACTION_FUNCTION) return refuse('unknown_function');
@@ -195,12 +211,24 @@ export class ExecutionController {
     this.recent.push(now);
     const proposal: Proposal = {
       id: randomUUID(), callId: call.id, session: sessionId, entry: catalogEntry(app), stage: 'approval',
-      requestedAt: now, expiresAt: now + EXECUTION_LIMITS.approvalMs, abort: new AbortController(), answered: false, spawned: false,
+      requestedAt: now, expiresAt: now + EXECUTION_LIMITS.approvalMs, abort: new AbortController(), answered: false, spawned: false, done: false,
     };
     this.pending = proposal;
     proposal.timer = setTimeout(() => this.invalidate(proposal, 'expired'), EXECUTION_LIMITS.approvalMs);
     this.options.changed();
     void this.run(proposal);
+  }
+
+  /** Records a call id for its session. False when the id was already seen in that session. */
+  private remember(sessionId: number, id: string): boolean {
+    if (sessionId !== this.callSession) {
+      this.callSession = sessionId;
+      this.callIds.clear();
+    }
+    if (this.callIds.has(id)) return false;
+    this.callIds.add(id);
+    if (this.callIds.size > EXECUTION_LIMITS.callIds) this.callIds.delete(this.callIds.values().next().value!);
+    return true;
   }
 
   /** Session-independent gates, in the order they are reported. */
@@ -214,11 +242,16 @@ export class ExecutionController {
 
   /** A2: the single synchronous authorization check used before and immediately at spawn. */
   private authorized(proposal: Proposal): boolean {
-    if (this.pending !== proposal || proposal.invalid || proposal.spawned || proposal.abort.signal.aborted) return false;
-    if (this.now() >= proposal.expiresAt) { this.invalidate(proposal, 'expired'); return false; }
+    if (this.pending !== proposal || proposal.done || proposal.invalid || proposal.spawned || proposal.abort.signal.aborted) return false;
+    if (this.now() >= proposal.expiresAt) { this.invalidate(proposal, this.timeoutReason(proposal)); return false; }
     const reason = this.cancelReason(proposal);
     if (reason) { this.invalidate(proposal, reason); return false; }
     return true;
+  }
+
+  /** Before approval the request expires unapproved; after approval only the pre-launch checks can time out. */
+  private timeoutReason(proposal: Proposal): 'expired' | 'timed_out' {
+    return proposal.stage === 'approval' ? 'expired' : 'timed_out';
   }
 
   private cancelReason(proposal: Proposal): CancelReason | undefined {
@@ -250,22 +283,23 @@ export class ExecutionController {
       // Approval used up the approval window; the remaining pre-launch steps get their own short budget.
       clearTimeout(proposal.timer);
       proposal.expiresAt = this.now() + EXECUTION_LIMITS.prelaunchMs;
-      proposal.timer = setTimeout(() => this.invalidate(proposal, 'expired'), EXECUTION_LIMITS.prelaunchMs);
+      proposal.timer = setTimeout(() => this.invalidate(proposal, 'timed_out'), EXECUTION_LIMITS.prelaunchMs);
       this.options.changed();
-      // Re-resolve right before launch so a path swapped after the dialog was shown is not used.
-      const current = await this.options.ops.resolve(entry);
-      if (!this.authorized(proposal)) return;
-      if (!current || !sameTarget(current, target)) {
-        return this.finish(proposal, { status: 'unavailable', app: entry.id, ...NOTHING, detail: detail('unavailable', entry.label) });
-      }
-      const before = await this.options.ops.observe(entry.image);
+      // Pre-launch snapshot: process ids only, no window titles.
+      const before = await this.options.ops.observe(entry.image, { windows: false });
       if (!this.authorized(proposal)) return;
       if (!before) {
         return this.finish(proposal, { status: 'failed', app: entry.id, ...NOTHING,
           detail: 'Jarvis could not check which applications are running, so it did not open anything.' });
       }
-      // Last check and spawn in the same synchronous tick. After the spawn call the launch has happened.
+      // Final resolution is the last asynchronous step, so a path swapped or removed during the dialog or the
+      // snapshot is not used (review P1-03).
+      const current = await this.options.ops.resolve(entry);
+      // From here to spawn everything is synchronous: authorization, target identity, then launch in the same tick.
       if (!this.authorized(proposal)) return;
+      if (!current || !sameTarget(current, target)) {
+        return this.finish(proposal, { status: 'unavailable', app: entry.id, ...NOTHING, detail: detail('unavailable', entry.label) });
+      }
       clearTimeout(proposal.timer);
       proposal.spawned = true;
       const accepted = await this.options.ops.spawn(current);
@@ -276,6 +310,7 @@ export class ExecutionController {
       this.options.changed();
       this.finish(proposal, await this.verify(entry, before));
     } catch {
+      if (proposal.done) return;
       this.finish(proposal, proposal.spawned
         ? { status: 'not_confirmed', app: entry.id, launch: 'accepted', process: 'unknown', window: 'unknown', detail: detail('not_confirmed', entry.label) }
         : { status: 'failed', app: entry.id, ...NOTHING, detail: 'Jarvis hit an internal error, so it did not open anything.' });
@@ -284,18 +319,22 @@ export class ExecutionController {
 
   private async verify(entry: CatalogEntry, before: ProcessSample[]): Promise<ActionResponse> {
     const known = new Set(before.map(sample => sample.pid));
+    const budget = before.length ? EXECUTION_LIMITS.existingMs : EXECUTION_LIMITS.verifyMs;
     const started = this.now();
     let latest: ProcessSample[] | null = null;
     let observed = false;
     for (const at of EXECUTION_LIMITS.polls) {
+      if (at > budget) break;
       const delay = at - (this.now() - started);
       if (delay > 0) await this.wait(delay);
-      const sample = await this.options.ops.observe(entry.image);
-      if (!sample) continue;
-      observed = true;
-      latest = sample;
-      if (sample.some(process => !known.has(process.pid) && process.window)) break;
-      if (this.now() - started >= EXECUTION_LIMITS.verifyMs) break;
+      const sample = await this.options.ops.observe(entry.image, { windows: true });
+      if (sample) {
+        observed = true;
+        latest = sample;
+        if (sample.some(process => !known.has(process.pid) && process.window)) break;
+      }
+      // No new poll starts after the budget; a slow tasklist call cannot stretch verification further.
+      if (this.now() - started >= budget) break;
     }
     return classify(entry, before, observed ? latest! : null);
   }
@@ -305,13 +344,20 @@ export class ExecutionController {
     if (this.pending?.id === id) this.invalidate(this.pending, 'cancelled');
   }
 
-  /** Gemini withdrew the call (the user spoke over it). The call gets no response. */
+  /**
+   * Gemini withdrew the call (the user spoke over it). A withdrawn call never gets a response. Before launch the
+   * request is cancelled; after launch the launch has happened, so verification completes and history keeps the
+   * evidence. Withdrawn ids are remembered, so a replay of them is ignored.
+   */
   cancelCalls(sessionId: number, ids: string[]) {
+    if (sessionId !== this.options.liveSession()) return;
     const pending = this.pending;
-    if (pending && pending.session === sessionId && ids.includes(pending.callId) && !pending.spawned) {
-      pending.answered = true;
-      this.invalidate(pending, 'cancelled');
+    for (const id of ids) {
+      if (typeof id === 'string' && id && id.length <= 256) this.remember(sessionId, id);
     }
+    if (!pending || pending.session !== sessionId || !ids.includes(pending.callId)) return;
+    pending.answered = true;
+    if (!pending.spawned) this.invalidate(pending, 'cancelled');
   }
 
   /** Called on session, visibility, lock and preference changes so a pending dialog closes promptly. */
@@ -336,16 +382,18 @@ export class ExecutionController {
     this.options.changed();
   }
 
-  private invalidate(proposal: Proposal, reason: CancelReason | 'expired') {
-    if (this.pending !== proposal || proposal.invalid || proposal.spawned) return;
+  private invalidate(proposal: Proposal, reason: CancelReason | 'expired' | 'timed_out') {
+    if (this.pending !== proposal || proposal.done || proposal.invalid || proposal.spawned) return;
     proposal.invalid = reason;
     proposal.abort.abort();
     const { entry } = proposal;
-    const status: Outcome = reason === 'expired' ? 'expired' : 'cancelled';
-    this.finish(proposal, { status, app: entry.id, ...NOTHING, ...(reason === 'expired' ? {} : { reason }), detail: detail(status, entry.label) });
+    const status: Outcome = reason === 'expired' || reason === 'timed_out' ? reason : 'cancelled';
+    this.finish(proposal, { status, app: entry.id, ...NOTHING, ...(status === 'cancelled' ? { reason: reason as CancelReason } : {}), detail: detail(status, entry.label) });
   }
 
   private finish(proposal: Proposal, response: ActionResponse) {
+    if (proposal.done) return;
+    proposal.done = true;
     if (this.pending === proposal) this.pending = undefined;
     clearTimeout(proposal.timer);
     if (!proposal.abort.signal.aborted) proposal.abort.abort();
@@ -404,18 +452,22 @@ export function approvalDialogOptions(request: ApprovalRequest, signal: AbortSig
 export const APPROVE_BUTTON = 1;
 
 /** The subset of Electron's dialog module the approval needs. */
-export interface MessageBoxHost<Window> {
-  showMessageBox(window: Window, options: ReturnType<typeof approvalDialogOptions>): Promise<{ response: number }>;
+export interface MessageBoxHost {
+  showMessageBox(options: ReturnType<typeof approvalDialogOptions>): Promise<{ response: number }>;
 }
 
 /**
  * The only approval path: a native message box owned by main. Approval is the explicit approve button for a signal
  * that was not aborted. Default and cancel are "Don't open". Main calls this export at runtime so the smoke can
  * substitute it.
+ *
+ * The box deliberately has no parent window (review P1-02). A parented box is modal and disables the Jarvis window,
+ * which would block Stop, Cancel and the presentation switch that must be able to revoke it. Unparented, it is still
+ * created and resolved only by main; the AbortSignal closes it.
  */
-export async function showApproval<Window>(host: MessageBoxHost<Window>, window: Window, request: ApprovalRequest, signal: AbortSignal): Promise<boolean> {
+export async function showApproval(host: MessageBoxHost, request: ApprovalRequest, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return false;
-  const result = await host.showMessageBox(window, approvalDialogOptions(request, signal));
+  const result = await host.showMessageBox(approvalDialogOptions(request, signal));
   return !signal.aborted && result.response === APPROVE_BUTTON;
 }
 export type { LaunchTarget };

@@ -23,7 +23,7 @@ function harness(manual = false) {
       if (!manual) return Promise.resolve(targetOf(entry));
       const next = deferred<LaunchTarget | null>(); resolves.push(next); return next.promise;
     }),
-    observe: vi.fn((_image: string) => {
+    observe: vi.fn((_image: string, _options?: { windows: boolean }) => {
       if (!manual) return Promise.resolve(observed.length ? observed.shift()! : []);
       const next = deferred<ProcessSample[] | null>(); observes.push(next); return next.promise;
     }),
@@ -224,8 +224,9 @@ describe('approval (AC-E3)', () => {
 });
 
 describe('A2: authorization re-checked after every pre-launch await (AC-E6)', () => {
-  // The four awaits before spawn: initial resolve, the dialog, re-resolve, the pre-launch process snapshot.
-  const checkpoints = ['resolve', 'dialog', 're-resolve', 'snapshot'] as const;
+  // The four awaits before spawn, in order: initial resolve, the dialog, the pre-launch process snapshot, and the
+  // final resolution (review P1-03: final target validation follows the snapshot; spawn follows synchronously).
+  const checkpoints = ['resolve', 'dialog', 'snapshot', 'final resolve'] as const;
   type Invalidation = { name: string; apply: (h: ReturnType<typeof harness>) => void; status: 'cancelled' | 'expired'; answered: boolean };
   const invalidations: Invalidation[] = [
     { name: 'renderer cancel', apply: h => h.controller.cancel(h.controller.status.pending!.id), status: 'cancelled', answered: true },
@@ -252,8 +253,8 @@ describe('A2: authorization re-checked after every pre-launch await (AC-E6)', ()
       if (target === 'dialog') return;
       h.confirms[0].answer(true);
       await flush();
-      if (target === 're-resolve') return;
-      h.resolves[1].resolve(targetOf(catalogEntry('notepad')));
+      if (target === 'snapshot') return;
+      h.observes[0].resolve([]);
       await flush();
     };
     if (point === 'resolve') {
@@ -265,8 +266,8 @@ describe('A2: authorization re-checked after every pre-launch await (AC-E6)', ()
       invalidation.apply(h);
       if (prompt) h.controller.revalidate();
       if (point === 'dialog') h.confirms[0]?.answer(true);
-      if (point === 're-resolve') h.resolves[1]?.resolve(targetOf(catalogEntry('notepad')));
       if (point === 'snapshot') h.observes[0]?.resolve([]);
+      if (point === 'final resolve') h.resolves[1]?.resolve(targetOf(catalogEntry('notepad')));
     }
     await flush();
     // Resolve anything still outstanding, as late native results would.
@@ -277,9 +278,11 @@ describe('A2: authorization re-checked after every pre-launch await (AC-E6)', ()
     expect(h.ops.spawn).not.toHaveBeenCalled();
     expect(h.controller.status.pending).toBeUndefined();
     expect(h.controller.status.history).toHaveLength(1);
-    expect(h.controller.status.history[0]).toMatchObject({ status: invalidation.status, launch: 'not_attempted' });
+    // Review P2-02: an expiry after approval is a pre-launch timeout, not an unapproved expiry.
+    const status = invalidation.status === 'expired' && (point === 'snapshot' || point === 'final resolve') ? 'timed_out' : invalidation.status;
+    expect(h.controller.status.history[0]).toMatchObject({ status, launch: 'not_attempted' });
     expect(h.responses).toHaveLength(invalidation.answered ? 1 : 0);
-    if (invalidation.answered) expect(h.responses[0].response.status).toBe(invalidation.status);
+    if (invalidation.answered) expect(h.responses[0].response.status).toBe(status);
     if (h.confirms[0]) expect(h.confirms[0].signal.aborted).toBe(true);
   });
 
@@ -300,9 +303,9 @@ describe('A2: authorization re-checked after every pre-launch await (AC-E6)', ()
     await flush();
     h.confirms[0].answer(true);
     await flush();
-    h.resolves[1].resolve(targetOf(catalogEntry('notepad')));
-    await flush();
     h.observes[0].resolve([]);
+    await flush();
+    h.resolves[1].resolve(targetOf(catalogEntry('notepad')));
     await flush();
     expect(h.ops.spawn).toHaveBeenCalledTimes(1);
     h.state.session = 0;
@@ -387,22 +390,161 @@ describe('ledger and dialog content (AC-E7, AC-E9)', () => {
   it('approves only for the approve button of a signal that was not aborted', async () => {
     const request = { id: 'x', app: 'notepad', label: 'Notepad', kind: 'windows', location: 'C:\\n.exe', expiresInSeconds: 30 } as const;
     const host = { showMessageBox: vi.fn(async () => ({ response: 1 })) };
-    expect(await showApproval(host, 'window', request, new AbortController().signal)).toBe(true);
+    expect(await showApproval(host, request, new AbortController().signal)).toBe(true);
     host.showMessageBox.mockResolvedValueOnce({ response: 0 });
-    expect(await showApproval(host, 'window', request, new AbortController().signal)).toBe(false);
+    expect(await showApproval(host, request, new AbortController().signal)).toBe(false);
     const aborted = new AbortController();
     aborted.abort();
     host.showMessageBox.mockClear();
-    expect(await showApproval(host, 'window', request, aborted.signal)).toBe(false);
+    expect(await showApproval(host, request, aborted.signal)).toBe(false);
     expect(host.showMessageBox).not.toHaveBeenCalled();
     const late = new AbortController();
     host.showMessageBox.mockImplementationOnce(async () => { late.abort(); return { response: 1 }; });
-    expect(await showApproval(host, 'window', request, late.signal)).toBe(false);
+    expect(await showApproval(host, request, late.signal)).toBe(false);
   });
 
   it('lists available applications from fixed resolution only', async () => {
     const h = harness();
     h.ops.resolve.mockImplementation(async entry => entry.kind === 'installed' && entry.id !== 'edge' ? null : targetOf(entry));
     expect(await h.controller.available()).toEqual(['notepad', 'calculator', 'paint', 'snipping_tool', 'settings', 'edge']);
+  });
+});
+
+// Independent review of bf8b50e: regressions written before the corrections.
+describe('review remediation', () => {
+  const approveFirst = async (h: ReturnType<typeof harness>) => { await flush(); h.confirms.at(-1)!.answer(true); await flush(); };
+
+  it('P1-02: the approval dialog has no parent window, so Jarvis controls stay usable while it is open', async () => {
+    const request = { id: 'x', app: 'notepad', label: 'Notepad', kind: 'windows', location: 'C:\\n.exe', expiresInSeconds: 30 } as const;
+    const host = { showMessageBox: vi.fn(async (..._args: unknown[]) => ({ response: 1 })) };
+    const signal = new AbortController().signal;
+    expect(await showApproval(host, request, signal)).toBe(true);
+    expect(host.showMessageBox).toHaveBeenCalledTimes(1);
+    expect(host.showMessageBox.mock.calls[0]).toEqual([approvalDialogOptions(request, signal)]);
+  });
+
+  it('P1-03: a target that disappears during the pre-launch snapshot is not launched', async () => {
+    const h = harness();
+    let gone = false;
+    h.ops.resolve.mockImplementation(async entry => gone ? null : targetOf(entry));
+    h.ops.observe.mockImplementationOnce(async () => { gone = true; return []; });
+    h.call();
+    await approveFirst(h);
+    expect(h.ops.spawn).not.toHaveBeenCalled();
+    expect(h.responses[0].response).toMatchObject({ status: 'unavailable', launch: 'not_attempted' });
+  });
+
+  it('P1-03: a target swapped during the pre-launch snapshot is not launched, and the final resolution follows the snapshot', async () => {
+    const h = harness();
+    const order: string[] = [];
+    let swapped = false;
+    h.ops.resolve.mockImplementation(async entry => { order.push('resolve'); return swapped ? { ...targetOf(entry), file: 'C:\\Users\\Fixture\\notepad.exe' } : targetOf(entry); });
+    h.ops.observe.mockImplementationOnce(async () => { order.push('observe'); swapped = true; return []; });
+    h.call();
+    await approveFirst(h);
+    expect(order.slice(-2)).toEqual(['observe', 'resolve']);
+    expect(h.ops.spawn).not.toHaveBeenCalled();
+    expect(h.responses[0].response.status).toBe('unavailable');
+  });
+
+  it('P2-01: a replayed call id while pending is ignored: no busy reply, no second dialog', async () => {
+    const h = harness();
+    h.call({ app: 'notepad' }, 'same');
+    await flush();
+    h.call({ app: 'notepad' }, 'same');
+    await flush();
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(h.responses).toEqual([]);
+    h.confirms[0].answer(true);
+    await flush();
+    expect(h.responses.map(r => r.id)).toEqual(['same']);
+  });
+
+  it('P2-01: a replayed call id after completion gets no second dialog, launch or response', async () => {
+    const h = harness();
+    h.call({ app: 'notepad' }, 'same');
+    await approveFirst(h);
+    h.state.now += 60_000;
+    h.call({ app: 'calculator' }, 'same');
+    await flush();
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(h.ops.spawn).toHaveBeenCalledTimes(1);
+    expect(h.responses).toHaveLength(1);
+  });
+
+  it('P2-01: call ids are scoped to their session', async () => {
+    const h = harness();
+    h.call({ app: 'notepad' }, 'same');
+    await approveFirst(h);
+    h.state.session = 8;
+    h.state.now += 60_000;
+    h.call({ app: 'notepad' }, 'same', 'open_application', 8);
+    await flush();
+    expect(h.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('P2-01: a call withdrawn after launch gets no response, and history keeps the launch evidence', async () => {
+    const h = harness(true);
+    h.call();
+    await flush();
+    h.resolves[0].resolve(targetOf(catalogEntry('notepad')));
+    await flush();
+    h.confirms[0].answer(true);
+    await flush();
+    h.observes[0].resolve([]);
+    await flush();
+    h.resolves[1].resolve(targetOf(catalogEntry('notepad')));
+    await flush();
+    expect(h.ops.spawn).toHaveBeenCalledTimes(1);
+    h.controller.cancelCalls(7, ['c1']);
+    h.observes[1].resolve([{ pid: 5, window: true }]);
+    await flush();
+    expect(h.responses).toEqual([]);
+    expect(h.controller.status.history).toHaveLength(1);
+    expect(h.controller.status.history[0]).toMatchObject({ status: 'started_window_detected', launch: 'accepted' });
+  });
+
+  it('P2-01: a lookup that rejects after cancellation leaves exactly one history row', async () => {
+    const h = harness(true);
+    h.call();
+    await flush();
+    h.controller.cancel(h.controller.status.pending!.id);
+    h.resolves[0].promise.catch(() => {});
+    (h.resolves[0] as unknown as { resolve: (v: unknown) => void }).resolve(Promise.reject(new Error('lstat failed')));
+    await flush();
+    expect(h.controller.status.history.map(entry => entry.status)).toEqual(['cancelled']);
+    expect(h.responses).toHaveLength(1);
+  });
+
+  it('P2-02: a timeout after approval is reported as a post-approval timeout, not as unapproved expiry', async () => {
+    const h = harness();
+    h.ops.observe.mockImplementationOnce(async () => { h.state.now += EXECUTION_LIMITS.prelaunchMs + 1; return []; });
+    h.call();
+    await approveFirst(h);
+    expect(h.ops.spawn).not.toHaveBeenCalled();
+    expect(h.responses[0].response.status).toBe('timed_out');
+    expect(h.responses[0].response.detail).not.toMatch(/Nobody approved/);
+    expect(h.responses[0].response.detail).toMatch(/Nothing was opened\.$/);
+  });
+
+  it('P2-02: an already running app is reported within the short existing-process budget, without claiming a window', async () => {
+    const h = harness();
+    h.observed.push([{ pid: 3, window: true }]);
+    h.ops.observe.mockImplementation(async () => h.observed.length ? h.observed.shift()! : [{ pid: 3, window: true }]);
+    h.call();
+    await flush();
+    const approvedAt = h.state.now;
+    h.confirms[0].answer(true);
+    await flush();
+    expect(h.responses[0].response).toMatchObject({ status: 'already_running', process: 'existing', window: 'not_detected' });
+    expect(h.state.now - approvedAt).toBeLessThanOrEqual(EXECUTION_LIMITS.existingMs);
+  });
+
+  it('P2-02: the pre-launch snapshot does not ask Windows for window titles', async () => {
+    const h = harness();
+    h.call();
+    await approveFirst(h);
+    expect(h.ops.observe.mock.calls[0]).toEqual(['Notepad.exe', { windows: false }]);
+    expect(h.ops.observe.mock.calls.slice(1).every(args => args[1] === undefined || (args[1] as { windows: boolean }).windows)).toBe(true);
   });
 });

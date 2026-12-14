@@ -11,6 +11,7 @@ const OUTCOME: Record<string, string> = {
   failed: 'Failed',
   declined: 'Declined',
   expired: 'Expired',
+  timed_out: 'Approved, but timed out before launch',
   cancelled: 'Cancelled',
   refused: 'Refused',
   busy: 'Refused (another request pending)',

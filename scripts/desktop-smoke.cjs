@@ -48,12 +48,18 @@ const windowsLaunch = require(path.join(desktopBuild, 'desktop-main/windows-laun
 const realShowApproval = execution.showApproval;
 const realNativeOps = windowsLaunch.createNativeOps;
 Object.assign(fixture, { toolConfigs: [], toolResponses: [], approvals: [], spawns: [], observed: [] });
-execution.showApproval = (_host, _window, request, signal) => new Promise(resolve => {
+const fakeShowApproval = (...args) => new Promise(resolve => {
+  const [request, signal] = args.slice(-2);
   fixture.approvals.push({ request, signal, answer: resolve });
   signal.addEventListener('abort', () => resolve(false), { once: true });
 });
+execution.showApproval = fakeShowApproval;
 windowsLaunch.createNativeOps = () => ({
-  resolve: async entry => ({ app: entry.id, file: `C:\\Fixture\\${entry.id}.exe`, args: [], location: `C:\\Fixture\\${entry.id}.exe` }),
+  resolve: async entry => {
+    // Review P1-01: the smoke can hold catalog resolution to widen the window between Start and connect.
+    if (fixture.holdResolve) { fixture.resolveWaiting = true; await fixture.holdResolve; }
+    return { app: entry.id, file: `C:\\Fixture\\${entry.id}.exe`, args: [], location: `C:\\Fixture\\${entry.id}.exe` };
+  },
   observe: async () => fixture.observed.length ? fixture.observed.shift() : [],
   spawn: async target => { fixture.spawns.push(target); return true; },
   elevation: async () => 'standard',
@@ -970,8 +976,8 @@ async function smokeContinuity(window, contents, checkPermission) {
   assert.equal(reopened.isDestroyed(), true);
   assert.equal(window.isDestroyed(), true);
   assert.equal(companion.isDestroyed(), true);
-  // The Execution phase stopped the last session, so closing Jarvis has no further transport to close.
-  assert.equal(fixture.closes, 3);
+  // The Execution phase stopped its sessions, so closing Jarvis has no further transport to close.
+  assert.equal(fixture.closes, fixture.connects);
   console.log('Shared lifecycle passed: one stream and connection across mode changes, all 120 buffers played, settings isolated, capture and transport released');
 }
 
@@ -1016,12 +1022,24 @@ async function smokeActions({ contents, snapshot, click }) {
   assert.equal(response('approve').status, 'started_window_detected');
   assert.deepEqual(fixture.spawns, [{ app: 'notepad', file: 'C:\\Fixture\\notepad.exe', args: [], location: 'C:\\Fixture\\notepad.exe' }]);
   assert.deepEqual(Object.keys(response('approve')).sort(), ['app', 'detail', 'launch', 'process', 'status', 'window']);
+  // Review P2-01: replaying a finished call id opens no dialog, launches nothing and gets no second response.
+  spoke();
+  call('approve', 'calculator');
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(fixture.approvals.length, 1, 'a replayed call id shows no second dialog');
+  assert.equal(fixture.toolResponses.filter(entry => entry.id === 'approve').length, 1);
+  assert.equal(fixture.spawns.length, 1);
 
   // 2. The renderer can only revoke: malformed ids are denied, an unknown id changes nothing.
   spoke();
   call('renderer-cancel', 'calculator');
   await approvals(2);
   const pending = (await snapshot()).execution.pending;
+  // Review P2-01: replaying the pending call id is ignored: no busy reply and no second dialog.
+  call('renderer-cancel', 'calculator');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(response('renderer-cancel'), undefined, 'a replayed pending call id gets no busy reply');
+  assert.equal(fixture.approvals.length, 2);
   assert.equal(await denied("jarvisDesktop.cancelAction('not-a-uuid')"), true);
   assert.equal(await denied('jarvisDesktop.cancelAction(42)'), true);
   await contents.executeJavaScript("jarvisDesktop.cancelAction('00000000-0000-4000-8000-000000000000')");
@@ -1031,28 +1049,56 @@ async function smokeActions({ contents, snapshot, click }) {
   assert.equal(response('renderer-cancel').status, 'cancelled');
   assert.equal(fixture.approvals[1].signal.aborted, true);
 
+  // Steps 3 and 4 show the REAL native dialog through the production path (review P1-02): Jarvis windows must stay
+  // usable while it is open, and revocation must close it within 250 ms (AC-E6).
+  const useRealDialog = () => {
+    const record = {};
+    execution.showApproval = (...args) => {
+      record.shownAt = performance.now();
+      return realShowApproval(...args).then(approved => { record.closedAt = performance.now(); record.approved = approved; return approved; });
+    };
+    return record;
+  };
+  const assertJarvisUsable = async record => {
+    await until(() => record.shownAt, 'real approval dialog requested');
+    await new Promise(resolve => setTimeout(resolve, 600));
+    assert.equal(record.closedAt, undefined, 'the real dialog is still open');
+    const hosts = [findHost('Jarvis Command Center'), findHost('Jarvis Companion')].filter(host => host && !host.isDestroyed());
+    assert.ok(hosts.length > 0);
+    for (const host of hosts) assert.equal(host.isEnabled(), true, host.getTitle() + ' stays usable while approval is open');
+  };
+  const closedWithin = async (record, startedAt, label) => {
+    await until(() => record.closedAt, label + ' closes the real approval dialog', 2000);
+    const ms = record.closedAt - startedAt;
+    assert.equal(record.approved, false);
+    assert.ok(ms < 250, `${label} closed the real dialog in ${Math.round(ms)} ms (limit 250)`);
+    return ms;
+  };
+
   // 3. Gemini cancels the call: the dialog closes and the cancelled call gets no response.
+  const cancelDialog = useRealDialog();
   spoke();
   call('gemini-cancel', 'paint');
-  await approvals(3);
+  await assertJarvisUsable(cancelDialog);
+  const cancelStarted = performance.now();
   fixture.receive({ toolCallCancellation: { ids: ['gemini-cancel'] } });
-  await until(() => fixture.approvals[2].signal.aborted, 'Gemini cancellation closes the dialog');
+  const cancelCloseMs = await closedWithin(cancelDialog, cancelStarted, 'Gemini cancellation');
   assert.equal((await snapshot()).execution.history[0].status, 'cancelled');
 
-  // 4. Parallel calls: the second is busy. Stop while the dialog is open: no launch and no response.
+  // 4. Parallel calls: the second is busy. Stop while the real dialog is open: no launch and no response.
+  const realDialog = useRealDialog();
   spoke();
   fixture.receive({ toolCall: { functionCalls: [
     { id: 'stop-pending', name: 'open_application', args: { app: 'vscode' } },
     { id: 'busy', name: 'open_application', args: { app: 'edge' } },
   ] } });
-  await approvals(4);
   await responded('busy');
   assert.equal(response('busy').status, 'busy');
+  await assertJarvisUsable(realDialog);
   const stopStarted = performance.now();
   await click('Stop');
-  await until(() => fixture.approvals[3].signal.aborted, 'Stop closes the approval dialog');
-  const stopCloseMs = performance.now() - stopStarted;
-  fixture.approvals[3].answer(true); // A click that lands after Stop must not count.
+  const stopCloseMs = await closedWithin(realDialog, stopStarted, 'Stop');
+  execution.showApproval = fakeShowApproval;
   await until(async () => !(await snapshot()).execution.pending, 'pending request ended');
   assert.equal(fixture.closes, 3, 'Stop closed the session that held the pending request');
   await new Promise(resolve => setTimeout(resolve, 200));
@@ -1065,13 +1111,44 @@ async function smokeActions({ contents, snapshot, click }) {
   await contents.executeJavaScript('jarvisDesktop.clearActionHistory()');
   assert.deepEqual((await snapshot()).execution.history, []);
 
+  // Review P1-01: Stop during an asynchronous Start (held catalog resolution) must prevent the connection.
+  const holdStart = async () => {
+    let release;
+    fixture.holdResolve = new Promise(resolve => { release = resolve; });
+    fixture.resolveWaiting = false;
+    return () => { fixture.holdResolve = null; release(); };
+  };
+  const connectsBeforeRace = fixture.connects;
+  let release = await holdStart();
+  const stale = contents.executeJavaScript('jarvisDesktop.startVoice()');
+  await until(() => fixture.resolveWaiting, 'Start waits on catalog resolution');
+  await contents.executeJavaScript('jarvisDesktop.stopVoice()');
+  release();
+  await stale;
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(fixture.connects, connectsBeforeRace, 'Stop during startup prevents the provider connection');
+  assert.ok(!['connecting', 'live'].includes((await snapshot()).voice.provider), 'no session after Stop');
+  // A superseding Start wins; the superseded one never connects.
+  release = await holdStart();
+  const first = contents.executeJavaScript('jarvisDesktop.startVoice()');
+  await until(() => fixture.resolveWaiting, 'first Start waits on catalog resolution');
+  const second = contents.executeJavaScript('jarvisDesktop.startVoice()');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  release();
+  await Promise.all([first, second]);
+  await until(async () => (await snapshot()).voice.provider === 'live', 'superseding Start connects');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(fixture.connects, connectsBeforeRace + 1, 'exactly one connection for two overlapping Starts');
+  await contents.executeJavaScript('jarvisDesktop.stopVoice()');
+  await until(async () => (await snapshot()).voice.provider !== 'live', 'race session stopped');
+  assert.equal(fixture.closes, fixture.connects, 'every connection closed');
+
   // Real native dialog: the AbortSignal closes it, and main stays responsive while it is open (G-E2, AC-E6, AC-E11).
   const { dialog } = require('electron');
-  const parent = [findHost('Jarvis Companion'), findHost('Jarvis Command Center')].find(host => host && !host.isDestroyed() && host.isVisible());
   const delay = monitorEventLoopDelay({ resolution: 10 });
   const controller = new AbortController();
   delay.enable();
-  const shown = realShowApproval(dialog, parent,
+  const shown = realShowApproval(dialog,
     { id: 'probe', app: 'notepad', label: 'Notepad', kind: 'windows', location: 'C:\\Windows\\System32\\notepad.exe', expiresInSeconds: 30 }, controller.signal);
   await new Promise(resolve => setTimeout(resolve, 500));
   const abortedAt = performance.now();
@@ -1083,29 +1160,11 @@ async function smokeActions({ contents, snapshot, click }) {
   assert.ok(dialogCloseMs < 250, 'dialog closes within 250 ms of abort');
   assert.ok(dialogP99 < 50, 'main event loop p99 under 50 ms with the dialog open');
 
-  // Real launcher on CI only, where the runner is disposable: Notepad by its fixed path, verified by tasklist.
+  // Real launcher on CI only, where the runner is disposable: the production controller with the real launcher and
+  // process queries, a replayed call id, and an executable removed during the pre-launch snapshot.
   let launch = 'skipped (not CI)';
-  if (process.env.CI) {
-    const ops = realNativeOps();
-    const elevation = await ops.elevation();
-    assert.notEqual(elevation, 'unknown', 'whoami mandatory label parsed');
-    const entry = windowsLaunch.catalogEntry('notepad');
-    const target = await ops.resolve(entry);
-    assert.ok(target, 'System32 notepad.exe resolves');
-    assert.deepEqual(target.args, []);
-    const before = await ops.observe(entry.image);
-    assert.ok(before, 'tasklist answered');
-    assert.equal(await ops.spawn(target), true);
-    let started = [];
-    await until(async () => {
-      const after = await ops.observe(entry.image);
-      started = (after ?? []).filter(sample => !before.some(old => old.pid === sample.pid));
-      return started.length > 0;
-    }, 'tasklist sees the new Notepad process', 10_000);
-    for (const sample of started) process.kill(sample.pid);
-    launch = JSON.stringify({ elevation, started: started.length, window: started.some(sample => sample.window) });
-  }
-  console.log('Execution smoke', JSON.stringify({ stopCloseMs: Math.round(stopCloseMs), dialogCloseMs: Math.round(dialogCloseMs), dialogP99: Math.round(dialogP99), launch }));
+  if (process.env.CI) launch = await require('./execution-native-probe.cjs').probe({ build: desktopBuild, apps: ['notepad'] });
+  console.log('Execution smoke', JSON.stringify({ cancelCloseMs: Math.round(cancelCloseMs), stopCloseMs: Math.round(stopCloseMs), dialogCloseMs: Math.round(dialogCloseMs), dialogP99: Math.round(dialogP99), launch }));
 }
 
 async function markerProbe(contents) {
