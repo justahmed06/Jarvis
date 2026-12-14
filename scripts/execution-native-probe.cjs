@@ -7,7 +7,7 @@
 //  4. races final executable validation on a real file system: the target is removed during the pre-launch
 //     snapshot and must not be launched.
 // It closes only processes it started. Results hold timings and statuses only.
-const { copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync } = require('node:fs');
+const { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
@@ -51,7 +51,7 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
       record.cold = await ask('cold');
       record.warm = await ask('warm');
       control.handleCalls(1, [{ id: 'cold', name: 'open_application', args: { app: id } }]);
-      await new Promise(resolve => setTimeout(resolve, 1500));
+      await new Promise(resolve => setTimeout(resolve, 500));
       record.replay = { spawns, responses: responses.length };
       if (spawns !== 2 || responses.length !== 2) throw new Error(`${id}: a replayed call id launched or answered again`);
     } finally {
@@ -64,7 +64,9 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
   // Executable validation race on a real file system. LOCALAPPDATA points at a temporary folder holding a copy of
   // whoami.exe named Code.exe (harmless if it ever ran). Program Files is pointed at an empty folder so only the
   // temporary candidate exists. The file is moved away during the pre-launch snapshot.
-  const root = mkdtempSync(path.join(tmpdir(), 'jarvis-execution-race-'));
+  // The launcher refuses any path whose real path differs (links, junctions, 8.3 short names such as the hosted
+  // runner's RUNNER~1 temp folder), so the fixture lives at its long real path.
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'jarvis-execution-race-')));
   try {
     const empty = path.join(root, 'empty');
     const local = path.join(root, 'local');

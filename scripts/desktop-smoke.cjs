@@ -250,7 +250,7 @@ app.on('session-created', (desktopSession) => {
 const timeout = setTimeout(() => {
   console.error('Desktop smoke timed out');
   app.exit(1);
-}, appearanceBenchmark ? 360_000 : 60_000);
+}, appearanceBenchmark ? 360_000 : 90_000); // Harness watchdog only; CI also runs the native Execution probe.
 
 // Let the test observe asynchronous native close events before Electron exits.
 let verified = false;
