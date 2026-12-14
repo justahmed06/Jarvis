@@ -1,0 +1,10 @@
+const {spawnSync}=require('node:child_process');
+const binary=process.env.JARVIS_PROBE_ELECTRON || require('electron');
+const [study,...args]=process.argv.slice(2);
+if(!['bench','provider','native-check'].includes(study)) throw Error('study');
+const allowed={bench:['baseline','surface','wgc','--short','--inactive'],provider:['--confirmed-free-tier'],'native-check':[]};
+if(args.some(x=>!allowed[study].includes(x))) throw Error('Unknown experiment option');
+const script='experiments/vision-ii/'+study+'.cjs';
+const child=spawnSync(binary,[script,...args],{stdio:'inherit'});
+if(child.error) throw child.error;
+process.exitCode=child.status??2;
