@@ -27,7 +27,10 @@ export const EXECUTION_LIMITS = {
   existingMs: 1_200,
   /** Observation times after launch acceptance. Early exit when a new process shows a titled window. */
   polls: [300, 700, 1_200, 2_000, 3_000, 4_500, 6_500, 8_500, 10_000],
-  /** Call ids remembered per session for de-duplication. */
+  /**
+   * Call ids remembered per session for de-duplication. Nothing is ever evicted: when the bound is reached, every
+   * further call in that session is ignored (fail closed) until a new session begins.
+   */
   callIds: 512,
   /** User voice activity must have been reported this recently when the call arrives (A6). */
   userSpeechMs: 15_000,
@@ -39,7 +42,7 @@ export const EXECUTION_LIMITS = {
 
 export type Outcome =
   | 'started_window_detected' | 'started_no_window_detected' | 'already_running' | 'not_confirmed' | 'failed'
-  | 'declined' | 'expired' | 'timed_out' | 'cancelled' | 'unavailable' | 'refused' | 'busy';
+  | 'declined' | 'approval_failed' | 'expired' | 'timed_out' | 'cancelled' | 'unavailable' | 'refused' | 'busy';
 export type RefusalReason = 'unknown_function' | 'invalid_request' | 'disabled' | 'hidden' | 'locked' | 'elevated'
   | 'not_requested' | 'rate_limited' | 'cooldown';
 export type CancelReason = 'cancelled' | 'session' | 'locked' | 'hidden' | 'disabled' | 'shutdown';
@@ -65,6 +68,7 @@ function detail(status: Outcome, label: string, extra: { window?: boolean; reaso
     case 'not_confirmed': return `Windows accepted the request, but Jarvis did not see ${label} running within ten seconds, so it cannot confirm that ${label} opened.`;
     case 'failed': return `Windows did not start ${label}. Nothing was opened.`;
     case 'declined': return `The user chose not to open ${label}. Nothing was opened.`;
+    case 'approval_failed': return `Jarvis could not show or read the approval dialog for ${label}, so it did not open it. The user did not decide. Nothing was opened.`;
     case 'expired': return `Nobody approved opening ${label} within thirty seconds. Nothing was opened.`;
     case 'timed_out': return `The user approved opening ${label}, but Jarvis could not finish its checks before launch within five seconds, so it did not start ${label}. Nothing was opened.`;
     case 'cancelled': return `The request to open ${label} was cancelled before launch. Nothing was opened.`;
@@ -153,6 +157,8 @@ export class ExecutionController {
   /** Gemini call ids already handled in callSession. A replayed id is ignored: no dialog, launch or second response. */
   private callSession = 0;
   private callIds = new Set<string>();
+  /** The id bound was reached in callSession: all further calls in it are ignored. */
+  private callsExhausted = false;
   private readonly now: () => number;
   private readonly wait: (ms: number) => Promise<void>;
 
@@ -177,7 +183,9 @@ export class ExecutionController {
       enabled: state === 'enabled',
       declared: this.options.declared?.() ?? false,
       ...(state === 'elevated' ? { message: 'Jarvis is running as administrator, so desktop actions are off.' }
-        : state === 'unverified' ? { message: 'Jarvis could not confirm that it runs without administrator rights, so desktop actions are off.' } : {}),
+        : state === 'unverified' ? { message: 'Jarvis could not confirm that it runs without administrator rights, so desktop actions are off.' }
+        : this.callsExhausted && this.callSession === this.options.liveSession()
+          ? { message: 'Jarvis stopped accepting action requests in this voice session after too many requests. Press Stop, then Start, for a new session.' } : {}),
       ...(pending ? { pending: { id: pending.id, app: pending.entry.id, label: pending.entry.label, stage: pending.stage, expiresAt: pending.expiresAt } } : {}),
       history: this.history.map(entry => ({ ...entry })),
     };
@@ -219,15 +227,22 @@ export class ExecutionController {
     void this.run(proposal);
   }
 
-  /** Records a call id for its session. False when the id was already seen in that session. */
+  /**
+   * Records a call id for its session. False when the id was already seen in that session, or when the session's
+   * bound is reached: ids are never evicted, so a seen id can never become eligible again within its session.
+   */
   private remember(sessionId: number, id: string): boolean {
     if (sessionId !== this.callSession) {
       this.callSession = sessionId;
       this.callIds.clear();
+      this.callsExhausted = false;
     }
     if (this.callIds.has(id)) return false;
+    if (this.callIds.size >= EXECUTION_LIMITS.callIds) {
+      if (!this.callsExhausted) { this.callsExhausted = true; this.options.changed(); }
+      return false;
+    }
     this.callIds.add(id);
-    if (this.callIds.size > EXECUTION_LIMITS.callIds) this.callIds.delete(this.callIds.values().next().value!);
     return true;
   }
 
@@ -268,11 +283,15 @@ export class ExecutionController {
       const target = await this.options.ops.resolve(entry);
       if (!this.authorized(proposal)) return;
       if (!target) return this.finish(proposal, { status: 'unavailable', app: entry.id, ...NOTHING, detail: detail('unavailable', entry.label) });
+      // A dialog that fails is not a user decision: it neither declines nor counts toward the decline cooldown.
       const approved = await this.options.confirm({
         id: proposal.id, app: entry.id, label: entry.label, kind: entry.kind, location: target.location,
         expiresInSeconds: Math.max(1, Math.ceil((proposal.expiresAt - this.now()) / 1000)),
-      }, proposal.abort.signal).catch(() => false);
+      }, proposal.abort.signal).then(result => result === true, () => 'error' as const);
       if (!this.authorized(proposal)) return;
+      if (approved === 'error') {
+        return this.finish(proposal, { status: 'approval_failed', app: entry.id, ...NOTHING, detail: detail('approval_failed', entry.label) });
+      }
       if (!approved) {
         this.declines++;
         this.lastDecline = this.now();

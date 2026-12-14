@@ -156,13 +156,16 @@ describe('approval (AC-E3)', () => {
     expect(h.responses[0].response).toMatchObject({ status: 'declined', launch: 'not_attempted' });
   });
 
-  it('treats a confirm failure as a decline', async () => {
+  it('reports a failed approval dialog as an approval failure, never as the user declining (re-review P2)', async () => {
     const h = harness();
     h.confirm.mockImplementationOnce(() => Promise.reject(new Error('dialog failed')));
     h.call();
     await flush();
     expect(h.ops.spawn).not.toHaveBeenCalled();
-    expect(h.responses[0].response.status).toBe('declined');
+    expect(h.responses).toHaveLength(1);
+    expect(h.responses[0].response).toEqual({ status: 'approval_failed', app: 'notepad', launch: 'not_attempted', process: 'unknown', window: 'unknown',
+      detail: 'Jarvis could not show or read the approval dialog for Notepad, so it did not open it. The user did not decide. Nothing was opened.' });
+    expect(h.controller.status.history.map(entry => entry.status)).toEqual(['approval_failed']);
   });
 
   it('expires after thirty seconds, closing the dialog and launching nothing', async () => {
@@ -546,5 +549,131 @@ describe('review remediation', () => {
     await approveFirst(h);
     expect(h.ops.observe.mock.calls[0]).toEqual(['Notepad.exe', { windows: false }]);
     expect(h.ops.observe.mock.calls.slice(1).every(args => args[1] === undefined || (args[1] as { windows: boolean }).windows)).toBe(true);
+  });
+});
+
+// Independent re-review of bf59b01: regressions written before the corrections.
+describe('re-review remediation', () => {
+  const INTERVENING = 513;
+  const flood = (h: ReturnType<typeof harness>, prefix: string, count = INTERVENING) => {
+    for (let i = 0; i < count; i++) h.call({}, `${prefix}-${i}`);
+  };
+  const rejected = () => Promise.reject(new Error('dialog failed'));
+
+  it('a pending call id stays de-duplicated after 513 intervening calls', async () => {
+    const h = harness();
+    h.call({ app: 'notepad' }, 'A');
+    await flush();
+    flood(h, 'p');
+    h.call({ app: 'notepad' }, 'A');
+    await flush();
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(h.responses.filter(r => r.id === 'A')).toEqual([]);
+    h.confirms[0].answer(false);
+    await flush();
+    expect(h.responses.filter(r => r.id === 'A').map(r => r.response.status)).toEqual(['declined']);
+    expect(h.controller.status.history.map(entry => entry.status)).toEqual(['declined']);
+  });
+
+  it('a withdrawn call id stays de-duplicated after 513 intervening calls', async () => {
+    const h = harness();
+    h.call({ app: 'notepad' }, 'A');
+    await flush();
+    h.controller.cancelCalls(7, ['A']);
+    flood(h, 'w');
+    h.call({ app: 'notepad' }, 'A');
+    await flush();
+    h.confirms.forEach(c => c.answer(false));
+    await flush();
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(h.responses.filter(r => r.id === 'A')).toEqual([]);
+    expect(h.controller.status.history.map(entry => entry.status)).toEqual(['cancelled']);
+    expect(h.ops.spawn).not.toHaveBeenCalled();
+  });
+
+  it('a finished call id stays de-duplicated after 513 intervening calls', async () => {
+    const h = harness();
+    h.call({ app: 'notepad' }, 'A');
+    await flush();
+    h.confirms[0].answer(true);
+    await flush();
+    flood(h, 'f');
+    h.state.now += 60_000;
+    h.call({ app: 'notepad' }, 'A');
+    await flush();
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(h.ops.spawn).toHaveBeenCalledTimes(1);
+    expect(h.responses.filter(r => r.id === 'A')).toHaveLength(1);
+  });
+
+  it('fails closed once the session id bound is reached, until a new session begins', async () => {
+    const h = harness();
+    flood(h, 'x', EXECUTION_LIMITS.callIds);
+    const answered = h.responses.length;
+    h.call({ app: 'notepad' }, 'fresh');
+    h.call({ app: 'notepad' }, 'x-0');
+    await flush();
+    expect(h.confirm).not.toHaveBeenCalled();
+    expect(h.responses).toHaveLength(answered);
+    expect(h.controller.status.message).toMatch(/Stop/);
+    h.state.session = 8;
+    h.call({ app: 'notepad' }, 'fresh', 'open_application', 8);
+    await flush();
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(h.controller.status.message).toBeUndefined();
+  });
+
+  it('withdrawal still cancels a pending request when the bound is reached', async () => {
+    const h = harness();
+    h.call({ app: 'notepad' }, 'A');
+    await flush();
+    flood(h, 'y', EXECUTION_LIMITS.callIds);
+    h.controller.cancelCalls(7, ['A', 'unseen']);
+    await flush();
+    expect(h.confirms[0].signal.aborted).toBe(true);
+    expect(h.controller.status.history.map(entry => entry.status)).toEqual(['cancelled']);
+    expect(h.responses.filter(r => r.id === 'A')).toEqual([]);
+  });
+
+  it('dialog errors launch nothing and neither count as declines nor trigger the cooldown', async () => {
+    const h = harness();
+    for (let i = 0; i < 3; i++) {
+      h.confirm.mockImplementationOnce(rejected);
+      h.call({ app: 'notepad' }, `err-${i}`);
+      await flush();
+    }
+    h.call({ app: 'notepad' }, 'after');
+    await flush();
+    expect(h.confirm).toHaveBeenCalledTimes(4);
+    expect(h.responses.filter(r => r.id.startsWith('err-')).map(r => r.response.status)).toEqual(['approval_failed', 'approval_failed', 'approval_failed']);
+    expect(h.ops.spawn).not.toHaveBeenCalled();
+    expect(h.responses.some(r => r.response.reason === 'cooldown')).toBe(false);
+  });
+
+  it('a dialog error after cancellation leaves the cancellation as the only outcome', async () => {
+    const h = harness();
+    let reject!: (error: Error) => void;
+    h.confirm.mockImplementationOnce(() => new Promise<boolean>((_resolve, fail) => { reject = fail; }));
+    h.call();
+    await flush();
+    h.controller.cancel(h.controller.status.pending!.id);
+    reject(new Error('dialog failed late'));
+    await flush();
+    expect(h.controller.status.history.map(entry => entry.status)).toEqual(['cancelled']);
+    expect(h.responses.map(r => r.response.status)).toEqual(['cancelled']);
+  });
+
+  it('a dialog error after the session ended sends no response', async () => {
+    const h = harness();
+    let reject!: (error: Error) => void;
+    h.confirm.mockImplementationOnce(() => new Promise<boolean>((_resolve, fail) => { reject = fail; }));
+    h.call();
+    await flush();
+    h.state.session = 0;
+    reject(new Error('dialog failed late'));
+    await flush();
+    expect(h.responses).toEqual([]);
+    expect(h.controller.status.history).toHaveLength(1);
+    expect(h.ops.spawn).not.toHaveBeenCalled();
   });
 });

@@ -37,7 +37,7 @@ Jarvis can talk (Voice) and look at one still image that the user shares (Vision
 4. **Sanitized environment.** Children receive only an allowlist of standard Windows variables. `GEMINI_*`, `JARVIS_*`, `ELECTRON_*` and `NODE_*` never reach them, so the API key cannot leak and VS Code cannot inherit `ELECTRON_RUN_AS_NODE`.
 5. **The only approval is a native dialog that main owns.** It is `dialog.showMessageBox`, and its text is built only from catalog constants: the label, the kind, the resolved path or AUMID, and the 30-second expiry.
    - The dialog has **no parent window**. A parented message box is modal and disables the Jarvis window. That made Stop, Cancel and the presentation switch unusable while the dialog was open (review P1-02). Unparented, Jarvis stays usable, and the box is still created and resolved only by main. Its `AbortSignal` closes it when any revocation fires.
-   - The default and cancel button is **Don't open**.
+   - The default and cancel button is **Don't open**. **Don't open** and Esc are user declines. A dialog that fails, meaning the confirmation promise rejects, is not a decision: it reports `approval_failed`, launches nothing, and neither counts as a decline nor triggers the decline cooldown (re-review of `bf59b01`).
    - The renderer can only cancel (`execution:cancel(uuid)`, primary window only, revocation only) and clear the history.
    - A spoken "yes", a model message or a second tool call never approves.
 6. **Gates checked when a call arrives.**
@@ -75,6 +75,7 @@ Jarvis can talk (Voice) and look at one still image that the user shares (Vision
    | `started_no_window_detected` | A new process appeared, but no titled window was detected. |
    | `already_running` | The app was already running. |
    | `timed_out` | The user approved, but the pre-launch checks overran their 5-second budget. Nothing was opened. |
+   | `approval_failed` | The approval dialog could not be shown or read. The user did not decide, and nothing was opened. |
    | `not_confirmed` | Jarvis could not confirm the outcome. |
    | `failed` | The launch failed. |
 
@@ -84,7 +85,10 @@ Jarvis can talk (Voice) and look at one still image that the user shares (Vision
 
    Foreground focus is never claimed, because Jarvis has no evidence source for it. Fixed detail strings say exactly this, and `ACTION_RULE` tells Gemini to report only what they say.
 9. **One answer per call id.**
-   - Gemini call ids are remembered per session, so a replayed id is ignored: no busy reply, dialog, launch or second response.
+   - Gemini call ids are remembered for the whole session, so a replayed id is ignored: no busy reply, dialog, launch or second response.
+   - Up to 512 ids are kept per session. Remembered ids are **never evicted**, so no pending, withdrawn or finished id can become eligible again within its session.
+   - Reaching the bound fails closed. Every further call in that session is ignored, and Jarvis shows "stopped accepting action requests in this voice session… Press Stop, then Start".
+   - A new session starts with an empty set. Withdrawal still cancels a pending request when the bound is reached (re-review of `bf59b01`).
    - A call that Gemini withdraws never gets a response. Before launch it is cancelled. After launch, verification completes and history keeps the real evidence.
    - Finalization is idempotent, so each request writes exactly one history row and at most one response (review P2-01).
 10. **History in memory only.** Main keeps a ring of the last 20 outcomes, holding the app id, times and the three evidence fields. It stores no paths, titles, transcripts or arguments. The renderer shows the pending request with **Cancel**, an "Awaiting approval" chip, a Companion status line and the recent history with **Clear history**.

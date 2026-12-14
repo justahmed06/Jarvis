@@ -10,6 +10,7 @@ const OUTCOME: Record<string, string> = {
   not_confirmed: 'Could not confirm',
   failed: 'Failed',
   declined: 'Declined',
+  approval_failed: 'Approval dialog failed',
   expired: 'Expired',
   timed_out: 'Approved, but timed out before launch',
   cancelled: 'Cancelled',

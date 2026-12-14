@@ -96,3 +96,20 @@ Remaining owner checks after remediation:
 - unsupported spoken requests
 - the administrator run, which is owner-only and was not performed
 
+## Remediation of the independent re-review of `bf59b01` (15 December 2026)
+
+[Re-review](https://github.com/justahmed06/Jarvis/pull/10#issuecomment-7715833451). Each correction first got a regression that failed against `bf59b01`. Earlier sections are unchanged and remain historical evidence for their commits.
+
+| Finding | Correction | Regression that failed on `bf59b01` | Result |
+|---|---|---|---|
+| P2: call ids lost after 512 intervening calls | Ids are never evicted within a session. At 512 ids every further call in that session is ignored (fail closed, with a visible message), until the next session. | Pending, withdrawn and finished id each replayed after **513** intervening calls; a new call after the bound is reached; a new session resets. Two guards that already passed: withdrawal at the bound, and per-session scope. | Pass. Pending: one dialog and one response. Withdrawn: no response, history only `cancelled`. Finished: no second dialog, launch or response. |
+| P2: failed dialog recorded as a decline | A rejected confirmation reports `approval_failed`: launch not attempted, the fixed text says the user did not decide, the decline counter is unchanged and there is no cooldown. **Don't open** and Esc remain `declined`. | Rejected confirmation: status and text; three dialog errors in a row, then a fourth call still gets a dialog. Two guards that already passed: an error after cancellation, and an error after the session ended. | Pass. One response, one history row, 0 launches. No response once the session has ended. |
+| Test safety: probe cleanup | The probe terminates only `ChildProcess` objects that the production launcher spawned during the probe, through their own handles, while they are still running. It never terminates by PID or image name. Matching processes it cannot prove it created are counted and left running. | `execution-native-probe.test.ts`: only running owned children are terminated; spawns are recorded and the original restored; no `process.kill(` or `taskkill` in the probe. | Pass. A local Notepad run terminated 1 owned process, and 1 had already exited. It left running 1 Store Notepad it could not prove was its own. |
+
+Local results on this EliteBook (standard user):
+- Typecheck, 302 unit tests in 21 files, both builds, and the production audit (0 vulnerabilities) pass.
+- Desktop smoke, with TEMP and TMP isolated: 2 of 4 runs passed (Execution: Gemini cancellation 65 / 60 ms, Stop 90 / 71 ms). The 2 failed runs stopped in existing checks that run before Execution and that this change does not touch: the Vision AC2 event-loop budget, and audio switch-stress continuity. Other desktop applications were busy at the time.
+- Native probe, Notepad: cold `started_window_detected` in 2959 ms, warm `already_running` in 1863 ms, replay with no extra launch or response.
+- Calculator was skipped because it was already running.
+- Real-filesystem race: `unavailable`, 0 spawns.
+

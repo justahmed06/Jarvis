@@ -6,10 +6,41 @@
 //  3. replays a finished call id (no second launch or response),
 //  4. races final executable validation on a real file system: the target is removed during the pre-launch
 //     snapshot and must not be launched.
-// It closes only processes it started. Results hold timings and statuses only.
+// Cleanup (re-review of bf59b01): the probe terminates only ChildProcess objects that the production launcher spawned
+// while the probe ran, through their own process handle, and only while they are still running. It never terminates
+// by PID or image name, because a user can start the same application during the probe. Processes Windows starts on
+// the launcher's behalf (for example the Store Notepad or Calculator behind the System32 stubs) cannot be proven to
+// be the probe's, so they are left running and counted. Results hold timings, counts and statuses only.
+const childProcess = require('node:child_process');
 const { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
+
+/** Records every ChildProcess spawned through node:child_process until restore(). It changes no behaviour. */
+function recordLaunches() {
+  const original = childProcess.spawn;
+  const children = [];
+  childProcess.spawn = function recordingSpawn(...args) {
+    const child = original.apply(this, args);
+    children.push(child);
+    return child;
+  };
+  return { children, restore: () => { childProcess.spawn = original; } };
+}
+
+/** Terminates only the given probe-spawned children that are still running, through their own handles. */
+function cleanupOwned(children) {
+  const result = { killed: 0, exited: 0 };
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null && !child.killed) {
+      child.kill();
+      result.killed++;
+    } else {
+      result.exited++;
+    }
+  }
+  return result;
+}
 
 // createNativeOps must be the real factory. The desktop smoke replaces the module export with test doubles, so it
 // passes the original explicitly; the probe refuses to run on anything but the real launcher.
@@ -53,6 +84,7 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
       return { status: response.status, process: response.process, window: response.window, ms: Math.round(at - started) };
     };
     const record = { app: id };
+    const recorder = recordLaunches();
     try {
       record.cold = await ask('cold');
       record.warm = await ask('warm');
@@ -61,8 +93,12 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
       record.replay = { spawns, responses: responses.length };
       if (spawns !== 2 || responses.length !== 2) throw new Error(`${id}: a replayed call id launched or answered again`);
     } finally {
+      recorder.restore();
+      record.cleanup = cleanupOwned(recorder.children);
+      // Report, never terminate, matching processes the probe cannot prove it created.
+      const owned = new Set(recorder.children.map(child => child.pid));
       const after = (await real.observe(entry.image, { windows: false })) ?? [];
-      for (const sample of after) if (!baseline.some(old => old.pid === sample.pid)) { try { process.kill(sample.pid); } catch { /* exited */ } }
+      record.cleanup.leftRunning = after.filter(sample => !baseline.some(old => old.pid === sample.pid) && !owned.has(sample.pid)).length;
     }
     results.apps.push(record);
   }
@@ -114,7 +150,7 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
   return results;
 }
 
-module.exports = { probe };
+module.exports = { probe, recordLaunches, cleanupOwned };
 if (require.main === module) {
   probe({ apps: process.argv.slice(2).length ? process.argv.slice(2) : undefined })
     .then(result => { console.log('Execution native probe', JSON.stringify(result)); })
