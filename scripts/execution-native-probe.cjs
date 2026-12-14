@@ -88,7 +88,15 @@ async function probe({ build = path.resolve('dist'), apps = ['notepad', 'calcula
       },
     };
     const target = await raceOps.resolve(launch.catalogEntry('vscode'));
-    if (!target || target.file.toLowerCase() !== exe.toLowerCase()) throw new Error('race fixture did not resolve to the temporary executable');
+    if (!target || target.file.toLowerCase() !== exe.toLowerCase()) {
+      const { lstatSync } = require('node:fs');
+      let real = null;
+      try { real = realpathSync.native(exe); } catch (error) { real = String(error.code); }
+      throw new Error('race fixture did not resolve to the temporary executable: ' + JSON.stringify({
+        exe, real, file: lstatSync(exe).isFile(), resolved: target?.file ?? null,
+        root: launch.rootOf({ LOCALAPPDATA: local }, 'LOCALAPPDATA'),
+      }));
+    }
     const responses = [];
     controller(ops, responses).handleCalls(1, [{ id: 'race', name: 'open_application', args: { app: 'vscode' } }]);
     await waitFor(() => responses.length === 1, 'race response');
