@@ -51,6 +51,7 @@ app.whenReady().then(async () => {
     protect: enabled => enabled ? protection.enable([host]) : protection.restore(),
     settle: () => wait(300), yieldToVoice: () => wait(1),
     changed() {}, send() { throw Error('Network disabled'); },
+    windowCapture: () => true, // benchmark only: production shares displays only
   });
   powerMonitor.on('lock-screen', () => vision.setLocked(true));
   vision.setSession(1);

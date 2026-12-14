@@ -53,6 +53,22 @@ export interface VisionOptions {
   changed: () => void;
   now?: () => number;
   timeoutMs?: number;
+  /**
+   * Individual window capture is offered only while this returns true. The
+   * December beta never sets it: production shares whole displays only,
+   * because native window enumeration can block the main process for seconds.
+   */
+  windowCapture?: () => boolean;
+}
+
+/**
+ * Production source listing for the December beta: whole displays only. Any
+ * request for another kind is refused before it reaches the native capturer.
+ */
+export function displaysOnly(listSources: ListSources): ListSources {
+  return options => options.types.length === 1 && options.types[0] === 'screen'
+    ? listSources(options)
+    : Promise.reject(new VisionRequestError('Window capture is unavailable in this beta'));
 }
 
 export function sanitizeSourceName(name: unknown, fallback: string): string {
@@ -74,7 +90,7 @@ export function isBlank(image: CaptureImage): boolean {
 }
 
 export function encodeCapture(image: CaptureImage): { jpeg: Buffer; width: number; height: number } {
-  if (image.isEmpty()) throw new CaptureError('Windows returned no image for that source. Try the full screen or another window.');
+  if (image.isEmpty()) throw new CaptureError('Windows returned no image for that source. Try again or choose another source.');
   const size = image.getSize();
   if (!(size.width >= VISION_LIMITS.minEdge && size.height >= VISION_LIMITS.minEdge)) throw new CaptureError('That source is too small to share.');
   if (size.width > VISION_LIMITS.maxInputEdge || size.height > VISION_LIMITS.maxInputEdge) throw new CaptureError('That source is too large to share.');
@@ -86,7 +102,7 @@ export function encodeCapture(image: CaptureImage): { jpeg: Buffer; width: numbe
   if (width < VISION_LIMITS.minFittedEdge || height < VISION_LIMITS.minFittedEdge
     || width > VISION_LIMITS.maxEdge || height > VISION_LIMITS.maxEdge) throw new CaptureError('That source is too narrow to share.');
   if (isBlank(fitted)) {
-    throw new CaptureError('That source appears blank, which happens with minimized or protected windows. Try the full screen or another window.');
+    throw new CaptureError('That source appears blank, which happens with minimized or protected content. Try again or choose another source.');
   }
   let jpeg = fitted.toJPEG(80);
   if (jpeg.length > VISION_LIMITS.stepDownBytes) jpeg = fitted.toJPEG(65);
@@ -171,6 +187,8 @@ export class VisionController {
     }
   }
 
+  private windows() { return this.options.windowCapture?.() === true; }
+
   async list(): Promise<VisionSource[]> {
     if (this.locked) throw new VisionRequestError('Screen unavailable');
     if (!this.session) throw new VisionRequestError('Start voice before sharing a screen.');
@@ -180,6 +198,8 @@ export class VisionController {
     this.image = undefined;
     const generation = this.generation;
     let deadline = this.now() + this.timeoutMs;
+    // Decide once per picker. A display-only picker never asks for windows.
+    const windows = this.windows();
     this.update({ state: 'choosing' });
     try {
       // Split the native batches so the desktop compositor and microphone IPC
@@ -198,7 +218,7 @@ export class VisionController {
       const reserve = Math.min(VISION_LIMITS.windowReserveMs, this.timeoutMs / 2);
       const windowDeadline = deadline - reserve;
       let partial = false;
-      try {
+      if (windows) try {
         if (this.now() >= windowDeadline) throw new TimeoutError();
         const windows = await this.enumerate({ types: ['window'], thumbnailSize: VISION_LIMITS.thumbnail }, windowDeadline);
         if (this.now() >= windowDeadline) throw new TimeoutError();
@@ -216,7 +236,7 @@ export class VisionController {
       const offered: VisionSource[] = [];
       let screens = 0;
       for (const source of found) {
-        const kind = source.id.startsWith('screen:') ? 'screen' : source.id.startsWith('window:') ? 'window' : undefined;
+        const kind = source.id.startsWith('screen:') ? 'screen' : source.id.startsWith('window:') && windows ? 'window' : undefined;
         if (kind === 'screen') screens++;
         if (!kind || excluded.has(source.id) || source.thumbnail.isEmpty()) continue;
         const summary: VisionSourceSummary = { name: sanitizeSourceName(source.name, kind === 'screen' ? 'Screen ' + screens : 'Untitled window'), kind };
@@ -232,7 +252,7 @@ export class VisionController {
         }
       }
       this.check(generation, deadline);
-      if (!offered.length) throw new CaptureError('No screens or windows are available to share.');
+      if (!offered.length) throw new CaptureError(windows ? 'No screens or windows are available to share.' : 'No displays are available to share.');
       if (partial) this.update({ state: 'choosing', message: 'Some windows could not be listed. Screens are still available.' });
       this.offer = { session: this.session, expires: this.now() + VISION_LIMITS.offerMs, sources };
       this.expiry = setTimeout(() => {
@@ -241,13 +261,14 @@ export class VisionController {
       this.expiry.unref?.();
       return offered;
     } catch (error) {
-      if (generation === this.generation) this.fail(error instanceof CaptureError ? error.message : 'Jarvis could not list screens and windows. Try again.');
+      if (generation === this.generation) this.fail(error instanceof CaptureError ? error.message
+        : windows ? 'Jarvis could not list screens and windows. Try again.' : 'Jarvis could not list displays. Try again.');
       throw new VisionRequestError('Sources unavailable');
     }
   }
 
   private expire() {
-    this.fail('That selection expired. Choose a screen or window again.');
+    this.fail(this.windows() ? 'That selection expired. Choose a screen or window again.' : 'That selection expired. Choose a display again.');
   }
 
   async capture(token: string): Promise<void> {
@@ -256,6 +277,9 @@ export class VisionController {
     if (this.locked || this.current.state !== 'choosing' || !offer || !selected || offer.session !== this.session) {
       throw new VisionRequestError('Vision request denied');
     }
+    // A window offered while window capture was available is refused, not
+    // replaced by a display: the picker stays open for an explicit choice.
+    if (selected.summary.kind !== 'screen' && !this.windows()) throw new VisionRequestError('Window capture is unavailable');
     this.resetSelection();
     if (this.now() >= offer.expires) return this.expire();
     const generation = this.generation;
@@ -308,15 +332,25 @@ export class VisionController {
 
   preview(revision: number): string | null {
     if (this.locked || revision !== this.current.revision || !this.image) return null;
+    if (this.image.source.kind !== 'screen' && !this.windows()) return null;
     this.grant = undefined;
     this.fetched = true;
     return dataUrl(this.image.jpeg);
+  }
+
+  // A window review or grant from before window capture became unavailable is
+  // discarded rather than shared or converted.
+  private refuseWindow() {
+    if (!this.image || this.image.source.kind === 'screen' || this.windows()) return;
+    this.fail('Window sharing is unavailable in this beta. Share a whole display instead.');
+    throw new VisionRequestError('Window capture is unavailable');
   }
 
   previewReady(revision: number) {
     if (!this.fetched || revision !== this.current.revision || this.current.state !== 'review' || this.locked) {
       throw new VisionRequestError('Vision request denied');
     }
+    this.refuseWindow();
     this.fetched = false;
     this.grant = randomUUID();
     return this.grant;
@@ -328,6 +362,7 @@ export class VisionController {
         revision !== this.current.revision || !capture || !this.session || capture.session !== this.session) {
       throw new VisionRequestError('Vision request denied');
     }
+    this.refuseWindow();
     this.grant = undefined;
     const generation = this.generation;
     try {

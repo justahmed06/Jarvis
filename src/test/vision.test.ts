@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { WindowProtection } from '../desktop/window-protection.cjs';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  encodeCapture, isBlank, sanitizeSourceName, VISION_LIMITS, VISION_TOKEN, VisionController,
+  displaysOnly, encodeCapture, isBlank, sanitizeSourceName, VISION_LIMITS, VISION_TOKEN, VisionController,
   type CaptureImage, type CaptureSource, type ListSources,
 } from '../desktop/vision.cjs';
 
@@ -41,16 +42,20 @@ function approve(vision: VisionController) {
   vision.share(revision, vision.previewReady(revision));
 }
 
-function fixture(sources: () => CaptureSource[] = defaultSources, excludedIds = () => ['window:7:0']) {
+// The window path is retained for after the December beta. These controller
+// tests enable it explicitly. Production is display-only (see the beta tests).
+function fixture(sources: () => CaptureSource[] = defaultSources, excludedIds = () => ['window:7:0'], windows = true) {
   let clock = 1_000;
   const sent: Buffer[] = [];
   const protect = vi.fn();
   const changed = vi.fn();
   const listSources = vi.fn<ListSources>(async ({ types }) => sources().filter(source => types.some(type => source.id.startsWith(type + ':'))));
   const send = vi.fn((jpeg: Buffer) => { sent.push(jpeg); });
-  const vision = new VisionController({ listSources, excludedIds, protect, send, changed, now: () => clock });
+  let windowCapture = windows;
+  const vision = new VisionController({ listSources, excludedIds, protect, send, changed, now: () => clock, windowCapture: () => windowCapture });
   vision.setSession(3);
-  return { vision, sent, send, protect, changed, listSources, advance: (ms: number) => { clock += ms; } };
+  return { vision, sent, send, protect, changed, listSources, advance: (ms: number) => { clock += ms; },
+    disableWindows: () => { windowCapture = false; } };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -377,6 +382,7 @@ it('cancels during compositor settling before any native screen capture', async 
   const vision = new VisionController({
     protect, listSources, excludedIds: () => [], send: vi.fn(), changed: vi.fn(),
     settle: () => new Promise<void>(resolve => { resume = resolve; }),
+    windowCapture: () => true,
   });
   vision.setSession(1);
   const [source] = await vision.list();
@@ -564,4 +570,113 @@ it('offers the displays when a native window batch blocks the main thread past t
   await vision.capture(offered[0].token);
   expect(vision.status.state).toBe('review');
   expect(sent).toHaveLength(0);
+});
+
+describe('December beta: whole displays only', () => {
+  const kinds = (listSources: { mock: { calls: Parameters<ListSources>[] } }) => listSources.mock.calls.map(([options]) => options.types.join(','));
+
+  it('never asks the native capturer for windows across listing, retry, capture, cancel and lock', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { vision, listSources, sent } = fixture(defaultSources, () => ['window:7:0'], false);
+    const offered = await vision.list();
+    expect(offered.map(source => source.kind)).toEqual(['screen']);
+    expect(offered.every(source => VISION_TOKEN.test(source.token))).toBe(true);
+    await vision.capture(offered[0].token);
+    approve(vision);
+    expect(sent).toHaveLength(1);
+    // Share another, then cancel.
+    await vision.list();
+    vision.cancel();
+    // A failed display listing, then an explicit retry.
+    listSources.mockRejectedValueOnce(new Error('native failure'));
+    await expect(vision.list()).rejects.toThrow();
+    expect(vision.status.message).toBe('Jarvis could not list displays. Try again.');
+    const [retry] = await vision.list();
+    // A capture that times out, then a fresh selection.
+    listSources.mockImplementationOnce(() => new Promise(() => {}));
+    const stuck = vision.capture(retry.token);
+    await vi.advanceTimersByTimeAsync(VISION_LIMITS.timeoutMs);
+    await stuck;
+    expect(vision.status.message).toBe('Capturing took too long. Try again.');
+    // Lock and unlock, then an expired offer.
+    vision.setLocked(true);
+    await expect(vision.list()).rejects.toThrow();
+    vision.setLocked(false);
+    await vi.advanceTimersByTimeAsync(VISION_LIMITS.timeoutMs);
+    await expect(vision.list()).rejects.toThrow(/busy/i); // the stuck native call keeps its lease
+    expect(kinds(listSources).every(kind => kind === 'screen')).toBe(true);
+    expect(kinds(listSources)).not.toContain('window');
+    expect(listSources.mock.calls.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('never offers a window even if a display batch returns one', async () => {
+    const { vision, listSources } = fixture(defaultSources, () => [], false);
+    listSources.mockImplementation(async () => defaultSources());
+    const offered = await vision.list();
+    expect(offered.map(source => source.kind)).toEqual(['screen']);
+    expect(kinds(listSources)).toEqual(['screen']);
+    expect(vision.status.message).toBeUndefined();
+  });
+
+  it('refuses a window token without native work and never substitutes a display', async () => {
+    const { vision, listSources, protect, disableWindows, sent } = fixture();
+    const [screen, editor] = await vision.list();
+    expect(editor.kind).toBe('window');
+    disableWindows();
+    const calls = listSources.mock.calls.length;
+    await expect(vision.capture(editor.token)).rejects.toThrow('unavailable');
+    expect(listSources.mock.calls.length).toBe(calls);
+    expect(protect).not.toHaveBeenCalled();
+    expect(vision.status.state).toBe('choosing');
+    // The picker stays open for an explicit display choice.
+    await vision.capture(screen.token);
+    expect(vision.status).toMatchObject({ state: 'review', source: { kind: 'screen' } });
+    expect(kinds(listSources).slice(calls)).toEqual(['screen']);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('discards a window review and its grant once window capture is unavailable', async () => {
+    const { vision, listSources, disableWindows, sent } = fixture();
+    const [, editor] = await vision.list();
+    await vision.capture(editor.token);
+    const { revision } = vision.status;
+    vision.preview(revision);
+    const grant = vision.previewReady(revision);
+    disableWindows();
+    const calls = listSources.mock.calls.length;
+    expect(() => vision.share(revision, grant)).toThrow('unavailable');
+    expect(sent).toHaveLength(0);
+    expect(vision.status).toMatchObject({ state: 'idle', message: expect.stringContaining('Share a whole display') });
+    expect(vision.preview(vision.status.revision)).toBeNull();
+    expect(listSources.mock.calls.length).toBe(calls);
+  });
+
+  it('withholds the preview and grant of a pending window review', async () => {
+    const { vision, disableWindows, sent } = fixture();
+    await vision.capture((await vision.list())[1].token);
+    const { revision } = vision.status;
+    disableWindows();
+    expect(vision.preview(revision)).toBeNull();
+    expect(() => vision.previewReady(revision)).toThrow();
+    expect(sent).toHaveLength(0);
+  });
+
+  it('refuses every non-display request before it reaches the native capturer', async () => {
+    const native = vi.fn<ListSources>(async () => []);
+    const list = displaysOnly(native);
+    const thumbnailSize = VISION_LIMITS.thumbnail;
+    await expect(list({ types: ['window'], thumbnailSize })).rejects.toThrow('unavailable');
+    await expect(list({ types: ['screen', 'window'], thumbnailSize })).rejects.toThrow('unavailable');
+    await expect(list({ types: ['window', 'screen'], thumbnailSize })).rejects.toThrow('unavailable');
+    expect(native).not.toHaveBeenCalled();
+    await list({ types: ['screen'], thumbnailSize });
+    expect(native).toHaveBeenCalledTimes(1);
+  });
+
+  it('wires production main to display-only listing with window capture never enabled', () => {
+    const main = readFileSync('src/desktop/main.cts', 'utf8');
+    expect(main.match(/desktopCapturer\.getSources/g)).toHaveLength(1);
+    expect(main).toMatch(/listSources: displaysOnly\(options => desktopCapturer\.getSources\(/);
+    expect(main).not.toMatch(/windowCapture/);
+  });
 });

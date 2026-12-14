@@ -5,7 +5,7 @@
 // titles, handles or pixels, and it never connects to a provider.
 //
 //   npm.cmd run build:desktop
-//   node_modules\.bin\electron.cmd experiments/vision-spike/protected-probe.cjs [--unprotected]
+//   node_modules\.bin\electron.cmd experiments/vision-spike/protected-probe.cjs [--unprotected] [--windows]
 const { app, BrowserWindow, desktopCapturer, powerMonitor, screen } = require('electron');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
@@ -75,6 +75,8 @@ if (process.argv.includes('--child')) {
         settle: () => new Promise(resolve => setTimeout(resolve, 300)),
         yieldToVoice: () => new Promise(resolve => setTimeout(resolve, 1)),
         send() { throw new Error('Network disabled'); },
+        // Production is display-only. --windows replays the pre-beta picker for comparison.
+        windowCapture: () => process.argv.includes('--windows'),
       });
       vision.setSession(1);
       report.picker = [];

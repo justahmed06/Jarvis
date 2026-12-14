@@ -64,7 +64,7 @@ it('issues no grant and submits no image to the provider after a failed render',
   };
   const send = vi.fn();
   const vision = new VisionController({
-    listSources: async ({ types }) => types[0] === 'window' ? [{ id: 'window:5:0', name: 'Synthetic', thumbnail: pixels }] : [],
+    listSources: async ({ types }) => types[0] === 'screen' ? [{ id: 'screen:0:0', name: 'Synthetic display', thumbnail: pixels }] : [],
     excludedIds: () => [], protect: () => {}, send, changed: () => {},
   });
   vision.setSession(1);

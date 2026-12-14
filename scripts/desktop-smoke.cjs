@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
@@ -144,6 +144,7 @@ function rememberCapture(jpeg) {
 function scanForCaptureCopies(sinceMs) {
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const result = { scanned: 0, profileImages: 0, otherImages: 0, captureCopies: 0 };
+  const scanStarted = performance.now();
   const seen = new Set();
   const visit = (dir, depth) => {
     let entries;
@@ -151,7 +152,9 @@ function scanForCaptureCopies(sinceMs) {
     for (const entry of entries) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (depth < 6 && entry.name !== 'node_modules') visit(file, depth + 1);
+        // The protected fixture is another process's Chromium profile. It never
+        // receives captures, and reading it synchronously stalls main and voice.
+        if (depth < 6 && entry.name !== 'node_modules' && !entry.name.startsWith('jarvis-protected-fixture-')) visit(file, depth + 1);
         continue;
       }
       if (!entry.isFile() || seen.has(file)) continue;
@@ -170,6 +173,7 @@ function scanForCaptureCopies(sinceMs) {
   };
   visit(tmpdir(), 0);
   if (!profile.startsWith(tmpdir())) visit(profile, 0);
+  result.scanMs = Math.round(performance.now() - scanStarted);
   return result;
 }
 const displayMediaHandlers = new WeakMap();
@@ -225,6 +229,15 @@ const timeout = setTimeout(() => {
 // Let the test observe asynchronous native close events before Electron exits.
 let verified = false;
 app.on('before-quit', event => { if (!verified) event.preventDefault(); });
+// Count every native source request by kind. The December beta must never ask for windows.
+const { desktopCapturer } = require('electron');
+const nativeSourceCalls = { screen: 0, window: 0, other: 0 };
+const nativeGetSources = desktopCapturer.getSources.bind(desktopCapturer);
+desktopCapturer.getSources = options => {
+  for (const type of options.types) nativeSourceCalls[type in nativeSourceCalls ? type : 'other']++;
+  return nativeGetSources(options);
+};
+assert.notEqual(desktopCapturer.getSources, nativeGetSources, 'native source requests are observable');
 require(path.join(desktopBuild, 'desktop-main/main.cjs'));
 
 async function smoke() {
@@ -994,21 +1007,65 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     await until(async () => (await snapshot()).mode === mode, 'presentation changed during Vision');
   };
   const fixtureName = 'Vision Fixture Window';
-  const sourceButton = `document.querySelector('[aria-label=${JSON.stringify('Capture window: ' + fixtureName)}]')`;
+  // December beta: only whole displays are offered, so every capture is of a display.
+  const sourceButton = `document.querySelector('.vision-source[aria-label^="Capture screen:"]')`;
   for (const expression of [
     "jarvisDesktop.captureVision('window:1:0')", 'jarvisDesktop.captureVision(42)', "jarvisDesktop.captureVision('00000000-0000-4000-8000-000000000000')",
     'jarvisDesktop.visionPreviewReady(1)', 'jarvisDesktop.visionPreviewReady(1,1)', 'jarvisDesktop.shareVision(1)', 'jarvisDesktop.shareVision(-1)', "jarvisDesktop.getVisionPreview('1')", 'jarvisDesktop.cancelVision(1)',
     'jarvisDesktop.listVisionSources(true)', 'jarvisDesktop.concealVision(1)',
   ]) assert.equal(await denied(expression), true, expression + ' is rejected');
 
-  // A visible window with a known colour, captured through the production path and the real Windows capturer.
+  // A visible window with a known colour, captured on its display through the production path and the real Windows capturer.
   visionStartedAt = Date.now();
+  const { screen } = require('electron');
+  const area = screen.getPrimaryDisplay().workArea;
   // Shown without activation so the fixture never takes focus from Jarvis.
-  const target = new BrowserWindow({ x: 60, y: 60, width: 420, height: 300, show: false, backgroundColor: '#1d7f6e', title: fixtureName });
+  const target = new BrowserWindow({ x: area.x + area.width - 440, y: area.y + area.height - 320, width: 420, height: 300,
+    show: false, backgroundColor: '#1d7f6e', title: fixtureName });
   target.on('page-title-updated', event => event.preventDefault());
   traceHost(target, 'target');
   await target.loadURL('data:text/html,' + encodeURIComponent('<body style="margin:0;background:#1d7f6e"></body>'));
+  target.setAlwaysOnTop(true);
   target.showInactive();
+  // A content-protected window in another process stays open for the whole Vision
+  // phase. Enumerating windows while it is open blocked main for 2.5–2.7 s.
+  const protectedFixture = spawn(process.execPath, [path.join(__dirname, 'protected-window-fixture.cjs')],
+    { stdio: ['ignore', 'pipe', 'inherit'], env: Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'ELECTRON_RUN_AS_NODE')) });
+  const protectedBounds = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('protected fixture did not start')), 20_000);
+    let output = '';
+    protectedFixture.stdout.on('data', data => {
+      output += data;
+      const match = /ready (true|false) (\{.*\})/.exec(output);
+      if (!match) return;
+      clearTimeout(timer);
+      if (match[1] !== 'true') reject(new Error('protected fixture is not content-protected'));
+      else resolve(JSON.parse(match[2]));
+    });
+  });
+  const nativeAtVisionStart = { ...nativeSourceCalls };
+  // Microphone continuity across the whole protected-fixture Vision phase, by stage.
+  const micStages = [];
+  // A loss is reported by the next delivered frame, so let a few frames arrive first.
+  const micStage = async label => {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    micStages.push({ label, ...await contents.executeJavaScript('({ dropped: captureTrace.dropped, gaps: captureTrace.gaps, flushed: captureTrace.flushed })') });
+  };
+  await micStage('start');
+  // Samples a 16 × 16 patch of a display capture at a window's centre, in that capture's pixels.
+  const patchAt = (image, bounds, matches) => {
+    const display = screen.getPrimaryDisplay();
+    const { width, height } = image.getSize();
+    const x = Math.round((bounds.x + bounds.width / 2 - display.bounds.x) * width / display.bounds.width);
+    const y = Math.round((bounds.y + bounds.height / 2 - display.bounds.y) * height / display.bounds.height);
+    const pixels = image.toBitmap();
+    let count = 0;
+    for (let row = y - 8; row < y + 8; row++) for (let col = x - 8; col < x + 8; col++) {
+      const i = (row * width + col) * 4;
+      if (matches(pixels[i + 2], pixels[i + 1], pixels[i])) count++;
+    }
+    return count;
+  };
   const command = findHost('Jarvis Command Center');
   // Restore anything an outside actor minimized, then wait for the fixture to be
   // composited: visible, not minimized and two presented animation frames.
@@ -1056,7 +1113,7 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     await click('Share screen');
     await until(async () => (await vision()).state === 'choosing', 'source selection starts');
     try {
-      await until(() => run(sourceButton + ' !== null'), 'real Windows sources are listed', 10_000);
+      await until(() => run(sourceButton + ' !== null'), 'real Windows displays are listed', 10_000);
     } catch (error) {
       console.log('Picker diagnostic', { state: (await vision()).state, minimized: target.isMinimized(),
         offeredCount: await run("document.querySelectorAll('.vision-source').length"), desktop: powerMonitor.getSystemIdleState(1) });
@@ -1071,9 +1128,9 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     await chooseOnce();
     timings.listMs.push(Date.now() - mark);
     mark = Date.now();
-    measurePhase('window');
+    measurePhase('display');
     await run(sourceButton + '.click()');
-    await until(async () => (await vision()).state === 'review', 'fixture window captured for review', 10_000);
+    await until(async () => (await vision()).state === 'review', 'display with the fixture captured for review', 10_000);
     timings.captureMs.push(Date.now() - mark);
     measurePhase('review');
     return vision();
@@ -1084,7 +1141,9 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     await until(() => run("!document.querySelector('#live-context').hidden"), 'Live Context opens');
     await choose();
     const offered = await run("[...document.querySelectorAll('.vision-source')].map(button => button.getAttribute('aria-label'))");
-    assert.ok(!offered.some(name => /Jarvis (Command Center|Companion|Control Panel)/.test(name)), 'Jarvis windows are never offered');
+    assert.ok(offered.length > 0 && offered.every(name => name.startsWith('Capture screen:')), 'only whole displays are offered');
+    assert.match(await run("document.querySelector('.vision-card [role=status]').textContent"), /whole display.*Window sharing is unavailable in this beta/);
+    assert.ok(await run("[...document.querySelectorAll('.vision-source small')].every(label => label.textContent === 'Whole display')"), 'sources are labelled as whole displays');
     await click('Cancel');
     await until(async () => (await vision()).state === 'idle', 'cancel while choosing');
 
@@ -1134,11 +1193,15 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     const previewUrl = await run(`jarvisDesktop.getVisionPreview(${review.revision})`);
     rememberCapture(Buffer.from(previewUrl.split(',')[1], 'base64'));
     const decoded = nativeImage.createFromDataURL(previewUrl);
-    const { width, height } = decoded.getSize();
-    const bitmap = decoded.toBitmap();
-    const centre = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
-    const pixel = [bitmap[centre + 2], bitmap[centre + 1], bitmap[centre]];
-    assert.ok(Math.abs(pixel[0] - 0x1d) < 24 && Math.abs(pixel[1] - 0x7f) < 24 && Math.abs(pixel[2] - 0x6e) < 24, 'captured fixture colour ' + pixel);
+    if (screen.getAllDisplays().length === 1) {
+      const fixturePixels = patchAt(decoded, target.getBounds(), (r, g, b) => Math.abs(r - 0x1d) < 24 && Math.abs(g - 0x7f) < 24 && Math.abs(b - 0x6e) < 24);
+      const protectedPixels = patchAt(decoded, protectedBounds, (r, g, b) => r > 200 && Math.abs(g - 0x88) < 40 && b < 60);
+      console.log('Vision display capture', JSON.stringify({ fixturePixels, protectedPixels }));
+      assert.ok(fixturePixels > 200, 'the display capture shows the fixture window');
+      assert.equal(protectedPixels, 0, 'the display capture never shows protected content');
+    } else {
+      console.log('Vision display colour check skipped: more than one display');
+    }
     assert.equal(fixture.video.length, 0, 'nothing is sent before Share');
     // Hold a genuinely valid grant from the trusted bundle, then prove that a
     // remount makes it useless for both the old and the new revision.
@@ -1231,7 +1294,7 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     await until(() => run("document.querySelector('.vision-chip')?.textContent === 'Screen shared'"), 'shared chip appears');
     assert.match(await run("document.querySelector('.vision-disclosure').textContent"), /does not erase what Gemini already received/);
     await switchTo('companion');
-    await until(() => run(`document.querySelector('.companion-vision [role=status]')?.textContent === 'Screen shared: ${fixtureName}'`), 'Companion shows shared context');
+    await until(() => run(`document.querySelector('.companion-vision [role=status]')?.textContent === ${JSON.stringify('Screen shared: ' + shared.source.name)}`), 'Companion shows shared context');
     await switchTo('command');
     await until(() => run('window.fixtureEnds === ' + (playedBefore + burst)), 'reply plays completely while capturing and sharing', 10_000);
     const timeline = (await run('window.fixtureTimeline')).slice(timelineStart);
@@ -1282,6 +1345,7 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     await until(async () => (await vision()).state === 'idle' && !(await run("document.querySelector('.vision-preview, .vision-chip')")), 'Clear removes the local copy');
     assert.equal(fixture.video.length, 1);
 
+    await micStage('paced share');
     console.log('Vision pre-marker', JSON.stringify({ blocks, blockMs: loop.max / 1e6 }));
     const checkMarker = process.env.JARVIS_VISION_PROBE === '1' ? await markerProbe(contents) : null;
     measurePhase('picker');
@@ -1307,6 +1371,7 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
       await click('Discard');
     }
 
+    await micStage('full screen');
     // Simulate the lock notification without locking the machine.
     await choose();
     powerMonitor.emit('lock-screen');
@@ -1321,14 +1386,16 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     loop.disable();
     // AC2 bounds the main-thread block per capture. Presentation switches are
     // native window transfers covered by the cockpit stress gates and reported here.
-    const captureBlockMs = Math.max(...['picker', 'window', 'review', 'send', 'screen'].map(name => blocks[name] || 0));
+    const captureBlockMs = Math.max(...['picker', 'display', 'review', 'send', 'screen'].map(name => blocks[name] || 0));
     const blockMs = captureBlockMs;
     console.log('Vision latency', JSON.stringify({ ...timings, blockMs, wholeFlowBlockMs: Math.round(Math.max(firstBlock, loop.max / 1e6)),
       switchBlockMs: blocks.switches || 0, blocks, screenMs, screenResult, retries }));
     assert.ok(blockMs <= 120, 'AC2 main event-loop budget per capture');
-    assert.ok(Math.max(...timings.captureMs) <= 1500 && screenMs <= 1000, 'AC2 capture latency');
+    // Every capture is now of a whole display, so each carries the display budget.
+    assert.ok(Math.max(...timings.captureMs) <= 1000 && screenMs <= 1000, 'AC2 capture latency');
     await click('Share with Gemini');
     await until(async () => (await vision()).state === 'shared', 'second share');
+    await micStage('second share');
     const images = readdirSync(profile, { recursive: true }).filter(name => /\.(jpe?g|png|bmp)$/i.test(String(name)));
     assert.deepEqual(images, [], 'no screen image is written to the profile');
     rememberCapture(Buffer.from(fixture.video[1].data, 'base64'));
@@ -1338,10 +1405,22 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     assert.equal(storage.profileImages, 0, 'no image file in the profile');
     assert.equal(storage.captureCopies, 0, 'no copy of captured bytes in the temp folder');
     await run(`document.querySelector('[aria-label="Close Live Context"]').click()`);
-    console.log(`Vision smoke passed: source list ${timings.listMs.join('/')} ms, window capture ${timings.captureMs.join('/')} ms, longest main-thread block ${blockMs} ms, ${review.width}x${review.height} ${review.bytes} B, share during playback without gaps, Jarvis windows excluded, full screen ${screenResult}, nothing stored, explained retries ${retries.length}`);
+    await micStage('AC7 scan');
+    const micLoss = micStages.map(stage => ({ label: stage.label, dropped: stage.dropped - micStages[0].dropped, gaps: stage.gaps - micStages[0].gaps, flushed: stage.flushed - micStages[0].flushed }));
+    console.log('Vision microphone continuity', JSON.stringify(micLoss));
+    const nativeDuringVision = Object.fromEntries(Object.entries(nativeSourceCalls).map(([kind, count]) => [kind, count - nativeAtVisionStart[kind]]));
+    console.log('Vision native source requests', JSON.stringify({ duringVision: nativeDuringVision, session: nativeSourceCalls }));
+    assert.equal(nativeSourceCalls.window, 0, 'no native window enumeration in the December beta');
+    assert.equal(nativeSourceCalls.other, 0, 'no other native source kind');
+    assert.ok(nativeDuringVision.screen >= 8, 'display requests were observed');
+    const visionMic = micLoss.at(-1);
+    assert.equal(visionMic.dropped, 0, 'no microphone overflow anywhere in the protected-fixture Vision phase');
+    assert.equal(visionMic.gaps, 0, 'contiguous microphone sequence across the protected-fixture Vision phase');
+    console.log(`Vision smoke passed: source list ${timings.listMs.join('/')} ms, display capture ${timings.captureMs.join('/')} ms, longest main-thread block ${blockMs} ms, ${review.width}x${review.height} ${review.bytes} B, share during playback without gaps, protected window open in another process, zero native window requests, Jarvis windows excluded, full screen ${screenResult}, nothing stored, explained retries ${retries.length}`);
   } finally {
     clearInterval(watchState);
     target.destroy();
+    protectedFixture.kill();
   }
 }
 

@@ -83,6 +83,32 @@ Every paced reply had zero microphone overflow, gaps, flushes, suppressions and 
 
 With a content-protected window from another application open, each picker still blocks the main process for about 2.6 s twice inside Windows' window enumeration. JavaScript cannot interrupt a native call, so voice IPC also waits. The six-frame microphone queue covers 240 ms, and frames beyond that are counted as overflow. Playback can underrun. The probe did not measure audio. Avoiding this requires skipping or relocating native window enumeration, which is a product decision outside these corrections.
 
+## Final beta restriction after review of `0dc7d28`
+
+The independent targeted acceptance closed the three findings above and held on one P1: native window enumeration can block the main process for 2.5–2.7 s, which voice shares. Its modeled worklet replay dropped 55–61 frames for each stall. **Product decision: the December beta shares whole displays only.** Window capture is deliberately unavailable.
+
+| Requirement | Implementation | Regression |
+| --- | --- | --- |
+| Display-only before native enumeration | Production main wraps the capturer in `displaysOnly`. It refuses any request other than exactly `['screen']` before the native call. The controller enables windows only through `windowCapture`, which production never sets. | `displaysOnly` refuses `window`, `screen,window` and `window,screen` without calling the capturer. A source check fails if main calls `getSources` anywhere else or sets `windowCapture`. |
+| No window enumeration on any path | The picker skips the window batch entirely. Window ids returned by a display batch are not offered. | Zero window requests across listing, cancel, failed listing and retry, capture timeout, lock and unlock, and the leftover native lease. |
+| Refuse window selections and grants | A window token is refused before any state change, protection or native call. The picker stays open for an explicit display choice. A pending window review returns no preview and no grant. A window grant is discarded with "Window sharing is unavailable in this beta. Share a whole display instead." | Token refused with no native call, no protection and the picker still open. The display is then captured only after an explicit selection. Review and grant are discarded with zero sends. |
+| UI | The status says "Choose a whole display to capture. Window sharing is unavailable in this beta." The idle text says whole displays only. Each source is labelled "Whole display". | The native smoke asserts the text, the labels and display-only offers. |
+| Preserved | Preview decode and draw, explicit Share, single-use grants, self-exclusion through protection, revocation, session binding, lock, rate limit and AC7 are unchanged. The 146 earlier unit assertions are unchanged. Controller tests for the retained window path now enable it explicitly. | 153 tests. |
+
+The integrated smoke now uses display capture throughout, so every capture carries the 1000 ms display latency budget instead of 1500 ms for windows. A synthetic content-protected window runs in **another process** for the whole Vision phase. The smoke counts every native `getSources` request by kind for the whole run. It also asserts microphone overflow and sequence gaps at five Vision stages, in addition to the existing paced-reply gates. The AC7 scan skips the fixture's own Chromium profile, which never receives captures. Reading that profile synchronously on main doubled the scan, from 47 to about 101 files, and caused 9 overflowed frames in one run.
+
+Three consecutive runs, each started only after 60 s with no OS input and with idle time growing throughout (142 → 246 s), all passed with zero retries. `JARVIS_VISION_PROBE=1`, offline stub, separate disposable TEMP/TMP roots, one 1280 × 800 display at 150%, Electron 45.5.0.
+
+| Run | Native window / display requests | Paced delivered / stub | Session produced = sent = transport, overflow | Vision-stage overflow / gaps | Lists (ms) | Display captures (ms) | Worst capture block (ms) | Fixture / protected pixels | Marker |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 0 / 12 | 202 / 202 | 669, 0 | 0 / 0 | 94, 71, 86 | 416, 380, 430 | 48 | 256 / 0 | 256 / 0 / 256 |
+| 2 | 0 / 12 | 202 / 202 | 659, 0 | 0 / 0 | 88, 100, 90 | 383, 377, 399 | 42 | 256 / 0 | 256 / 0 / 256 |
+| 3 | 0 / 12 | 202 / 202 | 658, 0 | 0 / 0 | 99, 92, 83 | 392, 386, 396 | 50 | 256 / 0 | 256 / 0 / 256 |
+
+In every run, playback gaps were below 0.001 ms with zero underruns and zero dropped playback. The voice id, renderer process, microphone stream and provider connection were unchanged. AC7 found no image and no capture copy during Vision or after Stop. Picker listing fell from about 300 ms with windows to 71–100 ms.
+
+Earlier attempts on the same build are not counted. In four runs, input arrived during the run (OS idle 0–2 s, outside minimizes). Two failed on a 280 ms block in the picker or review phase during an explained retry after an outside minimize, and one failed during the pre-Vision stress. One of these and one earlier ungated run showed 5–9 overflowed frames that are explained by the scan above.
+
 ## Remaining acceptance
 
 Repeat [physical acceptance](VISION-ACCEPTANCE.md) on the owner's headset and speakers. Test the second display, mixed DPI, protected content, locking during capture, a busy desktop and a three-minute spoken conversation. A grant is an acknowledgement from the bundled renderer. Future native actions require separate user approval in a trusted boundary. The provider cannot be made to forget a previous frame through local Clear.

@@ -9,7 +9,7 @@ import type { CockpitSnapshot, Presentation } from './session-status.cjs';
 import { defaultPreferences, panelStatus, personalityInstruction, preferencePatch, PreferenceStore } from './preferences.cjs';
 import type { PanelStatus, Preferences } from './preference-types.js';
 import { configureWindowsCapture, WindowProtection } from './window-protection.cjs';
-import { VISION_TOKEN, VisionController } from './vision.cjs';
+import { displaysOnly, VISION_TOKEN, VisionController } from './vision.cjs';
 
 const settingsUrl = 'jarvis://desktop/settings.html';
 const scheme = 'jarvis';
@@ -86,7 +86,9 @@ async function start(): Promise<void> {
   const ownWindows = () => [command, companion, panel].filter((window): window is BaseWindow => !!window && !window.isDestroyed());
   const protection = new WindowProtection();
   const vision = new VisionController({
-    listSources: options => desktopCapturer.getSources({ ...options, fetchWindowIcons: false }),
+    // December beta: whole displays only. Windows' window enumeration can block
+    // this process for seconds (2.5–2.7 s with a protected window), stalling voice.
+    listSources: displaysOnly(options => desktopCapturer.getSources({ ...options, fetchWindowIcons: false })),
     excludedIds: () => ownWindows().map(window => window.getMediaSourceId()),
     protect: enabled => enabled ? protection.enable(ownWindows()) : protection.restore(),
     // The Windows compositor applies affinity asynchronously. Match the G1

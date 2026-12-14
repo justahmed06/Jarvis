@@ -111,13 +111,13 @@ const kilobytes = (bytes = 0) => Math.max(1, Math.round(bytes / 1024));
 function statusText(vision: VisionStatus | undefined, connected: boolean, listed: boolean) {
   const name = vision?.source?.name ?? 'the selected source';
   switch (vision?.state ?? 'idle') {
-    case 'choosing': return listed ? 'Choose a screen or window to capture.' : 'Finding screens and windows…';
+    case 'choosing': return listed ? 'Choose a whole display to capture. Window sharing is unavailable in this beta.' : 'Finding displays…';
     case 'capturing': return `Capturing ${name}…`;
     case 'review': return `Review the capture of ${name}. Nothing has been sent.`;
     case 'shared': return `Shared with Gemini: ${name}.`;
     case 'idle': return connected
-      ? 'Nothing shared. The picker creates local thumbnails. Only a reviewed selection can be sent.'
-      : 'Start voice to share a screen or window.';
+      ? 'Nothing shared. This beta shares whole displays only, never single windows. The picker creates local thumbnails. Only a reviewed capture can be sent.'
+      : 'Start voice to share a display.';
   }
 }
 
@@ -148,13 +148,13 @@ export function ScreenContextCard({ bridge, vision, connected, visible }: Props 
     <h3><ScreenShare size={14} aria-hidden="true"/>Screen context</h3>
     <p className="muted-text" role="status">{statusText(vision, connected, Boolean(sources))}</p>
     {message && <p className="vision-message" role="alert">{message}</p>}
-    {state === 'choosing' && sources && <ul className="vision-sources" aria-label="Screens and windows">
+    {state === 'choosing' && sources && <ul className="vision-sources" aria-label="Displays">
       {sources.map(source => <li key={source.token}>
         <button className="vision-source" aria-label={`Capture ${source.kind}: ${source.name}`}
           onClick={() => request(() => bridge!.captureVision(source.token))}>
           {source.thumbnail ? <CaptureCanvas src={source.thumbnail} label="" className="vision-thumb"/> : <span className="vision-thumb-missing" aria-hidden="true"/>}
           <span className="vision-source-name">{source.name}</span>
-          <small>{source.kind === 'screen' ? 'Screen' : 'Window'}</small>
+          <small>{source.kind === 'screen' ? 'Whole display' : 'Window'}</small>
         </button>
       </li>)}
     </ul>}
