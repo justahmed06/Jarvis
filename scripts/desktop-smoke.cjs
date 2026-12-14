@@ -886,8 +886,10 @@ async function smokeContinuity(window, contents, checkPermission) {
     await until(() => contents.executeJavaScript("document.querySelectorAll('.diagnostics dt').length > 0"), 'diagnostics visible after Stop');
     const micTotals = await contents.executeJavaScript('({ produced: captureTrace.produced, delivered: captureTrace.delivered, dropped: captureTrace.dropped, flushed: captureTrace.flushed, gaps: captureTrace.gaps })');
     await until(async () => {
-      const [sent, flushed, suppressed, rejected] = (await diagnostics())['Mic sent / flushed / suppressed / rejected'].split(' / ').map(Number);
-      return sent + suppressed + rejected === micTotals.delivered && flushed === micTotals.flushed;
+      const settled = await diagnostics();
+      const [sent, flushed, suppressed, rejected] = settled['Mic sent / flushed / suppressed / rejected'].split(' / ').map(Number);
+      return sent + suppressed + rejected === micTotals.delivered && flushed === micTotals.flushed
+        && settled['Mic awaiting acknowledgement'] === '0';
     }, 'every delivered microphone frame settled after Stop');
     const [micSent, , micSuppressed, micRejected] = (await diagnostics())['Mic sent / flushed / suppressed / rejected'].split(' / ').map(Number);
     console.log('Microphone accounting', JSON.stringify({ ...micTotals, sent: micSent, suppressed: micSuppressed, rejected: micRejected, transport: fixture.micPackets }));
@@ -1107,6 +1109,22 @@ async function smokeVision({ contents, snapshot, click, diagnostics, rendererPid
     await click('Share with Gemini');
     assert.equal(fixture.video.length, 0);
     await run('window.createImageBitmap = window.originalCreateImageBitmap; undefined');
+    // Decoding succeeds but the review canvas has no 2D context: nothing is
+    // drawn, so no grant may be requested and Share must stay disabled.
+    await run(`window.nullContexts = 0;
+      window.originalGetContext2d = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, ...options) {
+        if (type === '2d' && this.closest('.vision-preview')) { window.nullContexts++; return null; }
+        return window.originalGetContext2d.call(this, type, ...options);
+      }; undefined`);
+    await click('Retry preview');
+    await until(() => run("window.nullContexts > 0 && document.querySelector('.vision-card').textContent.includes('Retry preview')"), 'undrawn canvas offers retry');
+    assert.equal(await run(shareButton + '.disabled'), true, 'an undrawn preview cannot enable Share');
+    await click('Share with Gemini');
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(fixture.video.length, 0, 'an undrawn preview sends nothing');
+    assert.equal((await vision()).state, 'review', 'an undrawn preview keeps the review');
+    await run('HTMLCanvasElement.prototype.getContext = window.originalGetContext2d; undefined');
     await click('Retry preview');
     await ready();
     const firstBlock = loop.max / 1e6;

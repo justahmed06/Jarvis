@@ -1,6 +1,6 @@
 # Operation Vision corrective review
 
-PR #9 remains a draft pending independent re-review and owner acceptance. Baseline `482dd75`, reviewed head `60ae770`. No new dependencies, capture permissions, tools, credentials or provider changes.
+PR #9 remains a draft pending independent re-review and owner acceptance. Baseline `482dd75`, first reviewed head `60ae770`; the latest corrections answer the review of `fa10013` (see below). No new dependencies, capture permissions, tools, credentials or provider changes.
 
 ## Remediation matrix
 
@@ -56,6 +56,32 @@ Seven runs of the unchanged `c659935` build on the EliteBook gave one pass and s
 - **Unexplained.** One final-build run failed at the existing `companion-caption` assertion during the pre-Vision cockpit stress, with no outside minimize recorded. This change touches no caption code.
 
 For an owner rerun on a quiet desktop, use `npm.cmd run test:desktop` three times in a row without touching the mouse or keyboard. On failure, the `Smoke lifecycle` line says whether outside input was involved.
+
+## Re-review of `fa10013`
+
+The [independent Windows acceptance](VISION-ACCEPTANCE.md#independent-windows-acceptance-on-14-december-2026) passed the three-run repeatability gate and left three findings. Each correction landed after a regression that failed first against `fa10013`.
+
+| Finding | Regression added first | Root cause and correction | Evidence |
+| --- | --- | --- | --- |
+| P1 Undrawn preview authorized Share | `vision-preview.test.ts`: decode succeeds and `getContext('2d')` returns null; a context lost while drawing; a throwing draw; the renderer ready path against the real controller. Native smoke: after the decode-failure step, return null for 2D contexts inside `.vision-preview` only and press Retry preview. | The draw used optional chaining (`getContext('2d')?.drawImage`), so a missing context skipped the draw and the ready callback still requested a grant. `renderCapture` now resolves only after a 2D context exists, the canvas is sized and `drawImage` completed without a lost context. Anything else rejects into the existing recoverable state: Retry preview, Share disabled, no grant requested. | Against `fa10013` logic, 3 unit tests failed (including one send), and the native smoke failed at `undrawn canvas offers retry`. Corrected: Share stays disabled, clicking it sends nothing, the review survives, and Retry with a working canvas reaches review. |
+| P2 Protected window emptied the picker | `vision.test.ts`: window batch slower than its share of the deadline, a rejected window batch, a late window result with the lease still held, a never-settling batch, a window batch that blocks the thread past the whole deadline and returns successfully, no window request once the displays used its share, display failure still fails the picker, and exclusion and empty-thumbnail filtering with displays only. | Isolated natively with `experiments/vision-spike/protected-probe.cjs`: a synthetic content-protected window in a **separate process**, production capture switches. Display enumeration took 38–103 ms. The window batch took 5.5–5.7 s and **blocked the main thread for 2.5–2.7 s at a time**, so no timer could interrupt it, and the deadline check after it discarded the displays already found. Windows are now optional. The window batch gets the deadline minus a 1 s reserve. A window list that fails, times out or returns after that point is discarded, the displays are offered with "Some windows could not be listed. Screens are still available.", and the display offer gets the reserve from the moment the window step returned. A capture waits for an abandoned native request within its own deadline, before protection is raised, instead of failing as busy. A new picker is still refused until it settles. | Protected fixture, 3 rounds: picker `choosing` with 1 display, 0 windows and the notice at 5.6 s; display capture reached review in 393–404 ms. The fixture's thumbnail was empty in every native batch: protection is not bypassed. Unprotected control: window batch 267–340 ms, 1 display and 6 windows offered, no notice. [Sanitized results](../experiments/vision-spike/results/protected-window.json). |
+| P2 Stop published stale transport totals | `microphone-shutdown.test.ts` drives `VoiceAudio` with one send held open across Stop and a final report of 12 produced, 5 overflowed and 6 flushed: delayed acceptance, delayed rejection, no answer at all, and nothing outstanding. | `close()` published diagnostics as soon as the worklet's final report arrived. A frame main had not answered yet settled afterwards, and nothing republished. Stop now also waits up to 750 ms after the final report for main to answer every frame already sent. Frames still unanswered then are published as `pendingMicFrames` ("Mic awaiting acknowledgement"), which marks those totals incomplete. A later answer updates internal counters but publishes nothing, so it cannot surface in a later run. | Against `fa10013`, all four tests failed: close resolved with the send outstanding and the published sent count stayed 0. Corrected: final sent 1 (or rejected 1), pending 0 and balanced. With no answer, close resolves after the bound with pending 1, unbalanced. The native smoke now also requires zero unacknowledged frames after Stop. |
+
+### Verification of the corrections
+
+Local Windows 11 host, one 1280 × 800 display at 150%, Electron 45.5.0: 146 tests, strict typechecks, both production builds and `npm audit --omit=dev --audit-level=high` (0 vulnerabilities) passed. Three consecutive `npm.cmd run test:desktop` runs with `JARVIS_VISION_PROBE=1`, the offline stub and separate disposable TEMP/TMP roots all passed with zero retries.
+
+| Run | Paced delivered / stub | Session produced / sent / transport | Lists (ms) | Window captures (ms) | Screen (ms) | Worst capture phase (ms) | Switch (ms) | Max ACK (ms) | Marker |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 202 / 202 | 629 / 629 / 629 | 355, 309, 313 | 298, 276, 298 | 397 | 38 | 30 | 10 | 256 / 0 / 256 |
+| 2 | 202 / 202 | 617 / 617 / 617 | 325, 283, 279 | 265, 226, 233 | 383 | 38 | 181 | 164 | 256 / 0 / 256 |
+| 3 | 202 / 202 | 621 / 621 / 621 | 377, 344, 307 | 265, 247, 236 | 386 | 28 | 21 | 4 | 256 / 0 / 256 |
+
+Every paced reply had zero microphone overflow, gaps, flushes, suppressions and rejections, and zero playback gaps. AC7 found no profile image and no capture copy during Vision (46–47 files) or after Stop (51–52 files). The native presentation switch again exceeded 120 ms in one run. It is logged separately from AC2, as before.
+
+### Residual risk from the protected-window probe
+
+With a content-protected window from another application open, each picker still blocks the main process for about 2.6 s twice inside Windows' window enumeration. JavaScript cannot interrupt a native call, so voice IPC also waits. The six-frame microphone queue covers 240 ms, and frames beyond that are counted as overflow. Playback can underrun. The probe did not measure audio. Avoiding this requires skipping or relocating native window enumeration, which is a product decision outside these corrections.
 
 ## Remaining acceptance
 

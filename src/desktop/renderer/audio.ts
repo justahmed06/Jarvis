@@ -6,6 +6,8 @@ import { PlaybackQueue, PLAYBACK_RATE } from './playback-queue.js';
 const RESIZE_LOOKAHEAD_SECONDS = 0.65;
 const RESIZE_SETTLING_SECONDS = 0.75;
 const FINAL_REPORT_MS = 250;
+// After the final report, how long Stop waits for main to answer frames already sent.
+const FINAL_ACK_MS = 750;
 
 function signalLevel(samples: Float32Array, start = 0, count = samples.length) {
   let squares = 0;
@@ -36,6 +38,7 @@ export class VoiceAudio {
   private muted = false;
   private mic = new MicAccounting();
   private finalReport?: () => void;
+  private acknowledged?: () => void;
 
   constructor(private readonly onDiagnostics: () => void) {}
 
@@ -90,6 +93,7 @@ export class VoiceAudio {
           if (!this.closed) onEnded();
         } finally {
           if (!this.closed) capture.port.postMessage('ready');
+          this.acknowledged?.();
         }
       })();
     };
@@ -196,7 +200,8 @@ export class VoiceAudio {
   private micDiagnostics() {
     const mic = this.mic.snapshot();
     return { droppedMicFrames: mic.overflow, capturedMicFrames: mic.captured, sentMicFrames: mic.sent,
-      rejectedMicFrames: mic.rejected, suppressedMicFrames: mic.suppressed, flushedMicFrames: mic.flushed };
+      rejectedMicFrames: mic.rejected, suppressedMicFrames: mic.suppressed, flushedMicFrames: mic.flushed,
+      pendingMicFrames: mic.outstanding };
   }
 
   /** Sequence totals for the microphone, including losses reported on mute and Stop. */
@@ -218,7 +223,12 @@ export class VoiceAudio {
     this.queue.clear();
   }
 
-  /** Stops capture and playback. Resolves after the worklet's final loss report, or a short timeout. */
+  /**
+   * Stops capture and playback. Publishes final diagnostics once the worklet's
+   * final loss report has arrived and main has answered every frame already sent,
+   * each within a short bound. Frames still unanswered then stay visible as
+   * pendingMicFrames: those totals are incomplete. Later answers publish nothing.
+   */
   close(): Promise<void> {
     if (this.closed) return Promise.resolve();
     this.closed = true;
@@ -239,7 +249,20 @@ export class VoiceAudio {
       capture?.disconnect();
       capture?.port.close();
       void this.input.close().catch(() => {});
-      this.onDiagnostics();
+      return this.settled();
+    }).then(() => this.onDiagnostics());
+  }
+
+  private settled() {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.acknowledged = undefined;
+        resolve();
+      };
+      const timer = setTimeout(done, FINAL_ACK_MS);
+      this.acknowledged = () => { if (this.mic.snapshot().outstanding === 0) done(); };
+      this.acknowledged();
     });
   }
 }

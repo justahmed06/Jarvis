@@ -437,3 +437,131 @@ it('revokes an issued grant when Live Context is concealed, for the old and the 
   vision.share(fresh, reopened);
   expect(sent).toHaveLength(1);
 });
+
+describe('Window enumeration failure keeps the displays (protected-window stall)', () => {
+  const screens = () => defaultSources().filter(source => source.id.startsWith('screen:'));
+  // Displays enumerate promptly. The window batch stalls as Windows does for a
+  // content-protected window in another process: a 5000 ms first-frame timeout.
+  function stalled() {
+    const env = fixture();
+    let finish!: (sources: CaptureSource[]) => void;
+    let fail!: (error: Error) => void;
+    env.listSources.mockImplementation(async ({ types }) => types[0] === 'screen' ? screens()
+      : new Promise<CaptureSource[]>((resolve, reject) => { finish = resolve; fail = reject; }));
+    return { ...env, finish: (sources: CaptureSource[]) => finish(sources), fail: (error: Error) => fail(error) };
+  }
+
+  it('offers the displays with a notice when window enumeration exceeds its share of the deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate'] });
+    const { vision, sent } = stalled();
+    const listing = vision.list();
+    await vi.advanceTimersByTimeAsync(VISION_LIMITS.timeoutMs - VISION_LIMITS.windowReserveMs);
+    const offered = await listing;
+    expect(offered.map(source => source.kind)).toEqual(['screen']);
+    expect(vision.status).toMatchObject({ state: 'choosing', message: expect.stringContaining('Some windows could not be listed') });
+    expect(sent).toHaveLength(0);
+  });
+
+  it('offers the displays when window enumeration rejects', async () => {
+    const { vision, listSources } = fixture();
+    listSources.mockImplementation(async ({ types }) => {
+      if (types[0] === 'window') throw new Error('Native window capture failed');
+      return screens();
+    });
+    const offered = await vision.list();
+    expect(offered.map(source => source.kind)).toEqual(['screen']);
+    expect(vision.status.state).toBe('choosing');
+    await vision.capture(offered[0].token);
+    expect(vision.status.state).toBe('review');
+  });
+
+  it('discards a late window result and captures the display once the native request settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate'] });
+    const { vision, listSources, finish, sent } = stalled();
+    const listing = vision.list();
+    await vi.advanceTimersByTimeAsync(VISION_LIMITS.timeoutMs - VISION_LIMITS.windowReserveMs);
+    const [screen] = await listing;
+    // The native lease is held until the abandoned window request settles, so
+    // a capture waits instead of overlapping it, and a new picker is refused.
+    await expect(vision.list()).rejects.toThrow(/busy/i);
+    const capture = vision.capture(screen.token);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(vision.status.state).toBe('capturing');
+    expect(listSources).toHaveBeenCalledTimes(2);
+    listSources.mockImplementation(async ({ types }) => defaultSources().filter(source => source.id.startsWith(types[0] + ':')));
+    finish(defaultSources());
+    await vi.advanceTimersByTimeAsync(0);
+    await capture;
+    expect(vision.status).toMatchObject({ state: 'review', source: { kind: 'screen' } });
+    // The late window list never became an offer.
+    expect(vision.status.source?.name).toBe('Screen 1');
+    expect(sent).toHaveLength(0);
+  });
+
+  it('bounds a capture that waits on a native request that never settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate'] });
+    const { vision, protect, listSources } = stalled();
+    const listing = vision.list();
+    await vi.advanceTimersByTimeAsync(VISION_LIMITS.timeoutMs);
+    const [screen] = await listing;
+    const capture = vision.capture(screen.token);
+    await vi.advanceTimersByTimeAsync(VISION_LIMITS.timeoutMs);
+    await capture;
+    expect(vision.status).toMatchObject({ state: 'idle', message: 'Capturing took too long. Try again.' });
+    // Protection was never raised while waiting, and no overlapping native call was made.
+    expect(protect).not.toHaveBeenCalled();
+    expect(listSources).toHaveBeenCalledTimes(2);
+  });
+
+  it('still fails the picker when display enumeration fails', async () => {
+    const { vision, listSources } = fixture();
+    listSources.mockImplementation(async ({ types }) => {
+      if (types[0] === 'screen') throw new Error('Native display capture failed');
+      return defaultSources().filter(source => source.id.startsWith('window:'));
+    });
+    await expect(vision.list()).rejects.toThrow();
+    expect(vision.status).toMatchObject({ state: 'idle', message: expect.stringContaining('could not list') });
+  });
+
+  it('keeps exclusion and empty-thumbnail filtering when only displays are offered', async () => {
+    const { vision, listSources } = fixture(defaultSources, () => ['screen:0:0']);
+    listSources.mockImplementation(async ({ types }) => {
+      if (types[0] === 'window') throw new Error('Native window capture failed');
+      return [...screens(), { id: 'screen:1:0', name: '', thumbnail: image({ empty: true }) }];
+    });
+    await expect(vision.list()).rejects.toThrow();
+    expect(vision.status.message).toContain('No screens or windows');
+  });
+});
+
+it('does not start a window request when the displays used the window share of the deadline', async () => {
+  const { vision, listSources, advance } = fixture();
+  listSources.mockImplementation(async ({ types }) => {
+    if (types[0] === 'screen') { advance(VISION_LIMITS.timeoutMs - VISION_LIMITS.windowReserveMs); return defaultSources().slice(0, 1); }
+    throw new Error('window enumeration must not start');
+  });
+  const offered = await vision.list();
+  expect(offered.map(source => source.kind)).toEqual(['screen']);
+  expect(listSources).toHaveBeenCalledTimes(1);
+  expect(vision.status.message).toContain('Some windows could not be listed');
+});
+
+it('offers the displays when a native window batch blocks the main thread past the whole deadline', async () => {
+  // Measured on Windows: with a content-protected window in another process,
+  // window enumeration took 5.6 s and blocked the main thread for 2.6 s at a
+  // time, so no timer could fire before the batch returned successfully.
+  const { vision, listSources, advance, sent } = fixture();
+  listSources.mockImplementation(async ({ types }) => {
+    if (types[0] === 'screen') return defaultSources().filter(source => source.id.startsWith('screen:'));
+    advance(5_600);
+    return defaultSources().filter(source => source.id.startsWith('window:'));
+  });
+  const offered = await vision.list();
+  // The late window list is discarded, even though it succeeded.
+  expect(offered.map(source => source.kind)).toEqual(['screen']);
+  expect(vision.status).toMatchObject({ state: 'choosing', message: expect.stringContaining('Some windows could not be listed') });
+  listSources.mockImplementation(async ({ types }) => defaultSources().filter(source => source.id.startsWith(types[0] + ':')));
+  await vision.capture(offered[0].token);
+  expect(vision.status.state).toBe('review');
+  expect(sent).toHaveLength(0);
+});

@@ -16,6 +16,8 @@ export const VISION_LIMITS = {
   maxSources: 32,
   offerMs: 60_000,
   timeoutMs: 5_000,
+  /** Part of the picker deadline kept for the displays when window enumeration stalls. */
+  windowReserveMs: 1_000,
   maxEdge: 1280,
   windowEdge: 1024, // Windows materializes every window at this size (AC2).
   minEdge: 64,
@@ -110,7 +112,8 @@ export class VisionController {
   private grant?: string;
   private locked = false;
   private protecting = false;
-  private nativeBusy = false;
+  /** Settles, never rejects, when the outstanding native request completes. */
+  private native?: Promise<void>;
   private readonly now: () => number;
   private readonly timeoutMs: number;
 
@@ -148,19 +151,19 @@ export class VisionController {
 
   // Electron coalesces identical calls. A logical timeout cannot release this
   // lease: only completion of the original native promise can do that.
-  private async enumerate(options: Parameters<ListSources>[0], deadline: number) {
-    if (this.nativeBusy) throw new VisionRequestError('Capture busy');
-    this.nativeBusy = true;
-    let request: Promise<CaptureSource[]>;
-    try {
-      request = this.options.listSources(options).finally(() => { this.nativeBusy = false; });
-    } catch (error) {
-      this.nativeBusy = false;
-      throw error;
-    }
+  private enumerate(options: Parameters<ListSources>[0], deadline: number) {
+    if (this.native) throw new VisionRequestError('Capture busy');
+    const request = this.options.listSources(options);
+    const release = () => { if (this.native === settled) this.native = undefined; };
+    const settled: Promise<void> = request.then(release, release);
+    this.native = settled;
+    return this.before(request, deadline);
+  }
+
+  private async before<T>(work: Promise<T>, deadline: number): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await Promise.race([request, new Promise<never>((_, reject) => {
+      return await Promise.race([work, new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new TimeoutError()), Math.max(0, deadline - this.now()));
       })]);
     } finally {
@@ -171,12 +174,12 @@ export class VisionController {
   async list(): Promise<VisionSource[]> {
     if (this.locked) throw new VisionRequestError('Screen unavailable');
     if (!this.session) throw new VisionRequestError('Start voice before sharing a screen.');
-    if (this.protecting || this.nativeBusy || this.current.state === 'capturing') throw new VisionRequestError('Capture busy');
+    if (this.protecting || this.native || this.current.state === 'capturing') throw new VisionRequestError('Capture busy');
     this.resetSelection();
     // Preserve only the previous share description for Cancel. Never two JPEGs.
     this.image = undefined;
     const generation = this.generation;
-    const deadline = this.now() + this.timeoutMs;
+    let deadline = this.now() + this.timeoutMs;
     this.update({ state: 'choosing' });
     try {
       // Split the native batches so the desktop compositor and microphone IPC
@@ -185,7 +188,26 @@ export class VisionController {
       this.check(generation, deadline);
       await new Promise<void>(resolve => setImmediate(resolve));
       this.check(generation, deadline);
-      found.push(...await this.enumerate({ types: ['window'], thumbnailSize: VISION_LIMITS.thumbnail }, deadline));
+      // Windows are optional. With a content-protected window in another
+      // process, Windows took 5.6 s for the window batch and blocked this
+      // thread for 2.6 s at a time, so no timer could cut it short. A window
+      // list that fails or returns after its share of the deadline is
+      // discarded, and its native lease stays until it settles. The displays,
+      // enumerated within the deadline, keep the reserve from that point to be
+      // offered. Only display thumbnails are processed under that reserve.
+      const reserve = Math.min(VISION_LIMITS.windowReserveMs, this.timeoutMs / 2);
+      const windowDeadline = deadline - reserve;
+      let partial = false;
+      try {
+        if (this.now() >= windowDeadline) throw new TimeoutError();
+        const windows = await this.enumerate({ types: ['window'], thumbnailSize: VISION_LIMITS.thumbnail }, windowDeadline);
+        if (this.now() >= windowDeadline) throw new TimeoutError();
+        found.push(...windows);
+      } catch (error) {
+        if (error instanceof VisionRequestError) throw error;
+        partial = true;
+        deadline = Math.max(deadline, this.now() + reserve);
+      }
       this.check(generation, deadline);
       if (this.options.yieldToVoice) await this.options.yieldToVoice();
       this.check(generation, deadline);
@@ -211,6 +233,7 @@ export class VisionController {
       }
       this.check(generation, deadline);
       if (!offered.length) throw new CaptureError('No screens or windows are available to share.');
+      if (partial) this.update({ state: 'choosing', message: 'Some windows could not be listed. Screens are still available.' });
       this.offer = { session: this.session, expires: this.now() + VISION_LIMITS.offerMs, sources };
       this.expiry = setTimeout(() => {
         if (generation === this.generation) this.expire();
@@ -240,6 +263,10 @@ export class VisionController {
     const { kind } = selected.summary;
     this.update({ state: 'capturing', source: selected.summary });
     try {
+      // An abandoned picker request still holds the native lease. Wait for it
+      // within this capture's deadline, before protection, instead of overlapping it.
+      if (this.native) await this.before(this.native, deadline);
+      this.check(generation, deadline);
       let found: CaptureSource[];
       try {
         if (kind === 'screen') {

@@ -28,6 +28,7 @@ export const panelStatus = z.strictObject({
     underruns: metric, longestGapMs: metric, queuedUnderruns: metric, lateAudioUnderruns: metric,
     droppedChunks: metric, droppedMicFrames: metric, overflowTurns: metric, manualInterruptions: metric,
     capturedMicFrames: metric, sentMicFrames: metric, rejectedMicFrames: metric, suppressedMicFrames: metric, flushedMicFrames: metric,
+    pendingMicFrames: metric,
   }).optional(),
   visual: z.strictObject({
     backend: z.enum(['canvas', 'webgl', 'unavailable']),

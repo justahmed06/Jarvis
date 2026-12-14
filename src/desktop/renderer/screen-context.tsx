@@ -8,11 +8,34 @@ export const VISION_DISCLOSURE = 'Clear removes the copy Jarvis holds. It does n
 type Props = { bridge?: JarvisDesktop; vision?: VisionStatus; connected: boolean };
 
 /**
- * Draws a JPEG data URL into a canvas. Captures never become image elements:
- * Chromium parks the encoded bytes of unused images in a per-renderer temporary
- * file, which would put screen pixels on disk (AC7). A decoded ImageBitmap is
- * drawn once and closed; the canvas holds pixels only in memory.
+ * Decodes a JPEG data URL and draws it into the canvas `target` returns. Captures
+ * never become image elements: Chromium parks the encoded bytes of unused images
+ * in a per-renderer temporary file, which would put screen pixels on disk (AC7).
+ * The decoded ImageBitmap is drawn once and closed; the canvas holds pixels only
+ * in memory. Resolves with the canvas only after a 2D context accepted the
+ * bitmap, or undefined if the target went away. Rejects if nothing was drawn.
  */
+export async function renderCapture(src: string, target: () => HTMLCanvasElement | null | undefined) {
+  let bitmap: ImageBitmap | undefined;
+  try {
+    const binary = atob(src.slice(src.indexOf(',') + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+    const canvas = target();
+    if (!canvas) return undefined;
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    if (!context || !canvas.width || !canvas.height) throw new Error('Preview canvas unavailable');
+    context.drawImage(bitmap, 0, 0);
+    if (context.isContextLost?.()) throw new Error('Preview canvas lost');
+    return canvas;
+  } finally {
+    bitmap?.close();
+  }
+}
+
 function CaptureCanvas({ src, label, className, onReady, onError }: {
   src: string; label: string; className?: string;
   onReady?: (canvas: HTMLCanvasElement) => void; onError?: () => void;
@@ -22,25 +45,9 @@ function CaptureCanvas({ src, label, className, onReady, onError }: {
   callbacks.current = { onReady, onError };
   useEffect(() => {
     let live = true;
-    let bitmap: ImageBitmap | undefined;
-    void (async () => {
-      try {
-        const binary = atob(src.slice(src.indexOf(',') + 1));
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-        bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
-        const canvas = ref.current;
-        if (!live || !canvas) return;
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
-        callbacks.current.onReady?.(canvas);
-      } catch {
-        if (live) callbacks.current.onError?.();
-      } finally {
-        bitmap?.close();
-      }
-    })();
+    void renderCapture(src, () => live ? ref.current : undefined).then(
+      canvas => { if (live && canvas) callbacks.current.onReady?.(canvas); },
+      () => { if (live) callbacks.current.onError?.(); });
     return () => { live = false; };
   }, [src]);
   return label ? <canvas ref={ref} className={className} role="img" aria-label={label}/>

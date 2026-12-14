@@ -1,0 +1,206 @@
+{
+  "probe": "experiments/vision-spike/protected-probe.cjs",
+  "date": "2026-12-14",
+  "host": "HP EliteBook 840 G9, Windows 11, Electron 45.5.0, one display, DirectXCapturer disabled as in production",
+  "note": "Synthetic content-protected window in a separate Electron process. Counts and timings only; no titles, handles or pixels. No provider connection.",
+  "protected": {
+    "platform": "win32",
+    "displays": 1,
+    "protectedFixture": true,
+    "childProtected": true,
+    "native": [
+      {
+        "round": 1,
+        "screen": {
+          "count": 1,
+          "fixtureListed": false,
+          "fixtureThumbnailEmpty": null,
+          "ms": 70,
+          "maxBlockMs": 16
+        },
+        "window": {
+          "count": 6,
+          "fixtureListed": true,
+          "fixtureThumbnailEmpty": true,
+          "ms": 5703,
+          "maxBlockMs": 2696
+        }
+      },
+      {
+        "round": 2,
+        "screen": {
+          "count": 1,
+          "fixtureListed": false,
+          "fixtureThumbnailEmpty": null,
+          "ms": 43,
+          "maxBlockMs": 19
+        },
+        "window": {
+          "count": 6,
+          "fixtureListed": true,
+          "fixtureThumbnailEmpty": true,
+          "ms": 5559,
+          "maxBlockMs": 2562
+        }
+      },
+      {
+        "round": 3,
+        "screen": {
+          "count": 1,
+          "fixtureListed": false,
+          "fixtureThumbnailEmpty": null,
+          "ms": 41,
+          "maxBlockMs": 16
+        },
+        "window": {
+          "count": 6,
+          "fixtureListed": true,
+          "fixtureThumbnailEmpty": true,
+          "ms": 5526,
+          "maxBlockMs": 2511
+        }
+      }
+    ],
+    "picker": [
+      {
+        "round": 1,
+        "listMs": 5657,
+        "state": "choosing",
+        "message": "Some windows could not be listed. Screens are still available.",
+        "screens": 1,
+        "windows": 0,
+        "screenCapture": {
+          "ms": 404,
+          "state": "review",
+          "message": null
+        }
+      },
+      {
+        "round": 2,
+        "listMs": 5641,
+        "state": "choosing",
+        "message": "Some windows could not be listed. Screens are still available.",
+        "screens": 1,
+        "windows": 0,
+        "screenCapture": {
+          "ms": 395,
+          "state": "review",
+          "message": null
+        }
+      },
+      {
+        "round": 3,
+        "listMs": 5637,
+        "state": "choosing",
+        "message": "Some windows could not be listed. Screens are still available.",
+        "screens": 1,
+        "windows": 0,
+        "screenCapture": {
+          "ms": 393,
+          "state": "review",
+          "message": null
+        }
+      }
+    ]
+  },
+  "unprotectedControl": {
+    "platform": "win32",
+    "displays": 1,
+    "protectedFixture": false,
+    "childProtected": false,
+    "native": [
+      {
+        "round": 1,
+        "screen": {
+          "count": 1,
+          "fixtureListed": false,
+          "fixtureThumbnailEmpty": null,
+          "ms": 59,
+          "maxBlockMs": 16
+        },
+        "window": {
+          "count": 6,
+          "fixtureListed": true,
+          "fixtureThumbnailEmpty": false,
+          "ms": 340,
+          "maxBlockMs": 29
+        }
+      },
+      {
+        "round": 2,
+        "screen": {
+          "count": 1,
+          "fixtureListed": false,
+          "fixtureThumbnailEmpty": null,
+          "ms": 46,
+          "maxBlockMs": 16
+        },
+        "window": {
+          "count": 6,
+          "fixtureListed": true,
+          "fixtureThumbnailEmpty": false,
+          "ms": 277,
+          "maxBlockMs": 28
+        }
+      },
+      {
+        "round": 3,
+        "screen": {
+          "count": 1,
+          "fixtureListed": false,
+          "fixtureThumbnailEmpty": null,
+          "ms": 33,
+          "maxBlockMs": 18
+        },
+        "window": {
+          "count": 6,
+          "fixtureListed": true,
+          "fixtureThumbnailEmpty": false,
+          "ms": 267,
+          "maxBlockMs": 17
+        }
+      }
+    ],
+    "picker": [
+      {
+        "round": 1,
+        "listMs": 323,
+        "state": "choosing",
+        "message": null,
+        "screens": 1,
+        "windows": 6,
+        "screenCapture": {
+          "ms": 375,
+          "state": "review",
+          "message": null
+        }
+      },
+      {
+        "round": 2,
+        "listMs": 374,
+        "state": "choosing",
+        "message": null,
+        "screens": 1,
+        "windows": 6,
+        "screenCapture": {
+          "ms": 383,
+          "state": "review",
+          "message": null
+        }
+      },
+      {
+        "round": 3,
+        "listMs": 402,
+        "state": "choosing",
+        "message": null,
+        "screens": 1,
+        "windows": 6,
+        "screenCapture": {
+          "ms": 399,
+          "state": "review",
+          "message": null
+        }
+      }
+    ]
+  }
+}

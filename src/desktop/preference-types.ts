@@ -42,6 +42,8 @@ export interface AudioDiagnostics {
   suppressedMicFrames: number;
   /** Queued frames the worklet discarded on mute or Stop. */
   flushedMicFrames: number;
+  /** Frames sent to main that it has not yet answered. Nonzero after Stop means the totals above are incomplete. */
+  pendingMicFrames: number;
   overflowTurns: number;
   manualInterruptions: number;
 }

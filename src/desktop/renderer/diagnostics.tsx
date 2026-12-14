@@ -11,5 +11,6 @@ export function DiagnosticReadout({ diagnostics }: { diagnostics: AudioDiagnosti
     <div><dt>Overflowed turns</dt><dd>{diagnostics.overflowTurns}</dd></div>
     <div><dt>Dropped playback / mic</dt><dd>{diagnostics.droppedChunks} / {diagnostics.droppedMicFrames}</dd></div>
     <div><dt>Mic sent / flushed / suppressed / rejected</dt><dd>{diagnostics.sentMicFrames} / {diagnostics.flushedMicFrames} / {diagnostics.suppressedMicFrames} / {diagnostics.rejectedMicFrames}</dd></div>
+    <div><dt>Mic awaiting acknowledgement</dt><dd>{diagnostics.pendingMicFrames}</dd></div>
   </dl>;
 }
