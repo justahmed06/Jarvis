@@ -1146,6 +1146,25 @@ async function smokeActions({ contents, snapshot, click }) {
   // Real native dialog: the AbortSignal closes it, and main stays responsive while it is open (G-E2, AC-E6, AC-E11).
   const { dialog } = require('electron');
   // Same-length window without a dialog, immediately before: logged (not asserted) to attribute any stall.
+  // Logged only: garbage collections and timer gaps over 15 ms across both windows, relative to the dialog.
+  const { PerformanceObserver } = require('node:perf_hooks');
+  const attribution = { gcs: [], gaps: [], abortCallMs: null, t0: performance.now() };
+  const gcObserver = new PerformanceObserver(list => {
+    for (const entry of list.getEntries()) attribution.gcs.push({ at: Math.round(entry.startTime - attribution.t0), ms: Math.round(entry.duration), kind: entry.detail?.kind ?? entry.kind });
+  });
+  gcObserver.observe({ entryTypes: ['gc'] });
+  attribution.focus = [];
+  const focusListeners = BaseWindow.getAllWindows().flatMap(window => ['focus', 'blur'].map(event => {
+    const listener = () => attribution.focus.push({ at: Math.round(performance.now() - attribution.t0), event, window: window.getTitle(), visible: window.isVisible() });
+    window.on(event, listener);
+    return () => window.off(event, listener);
+  }));
+  let lastTick = performance.now();
+  const gapList = setInterval(() => {
+    const now = performance.now();
+    if (now - lastTick > 15) attribution.gaps.push({ at: Math.round(lastTick - attribution.t0), ms: Math.round(now - lastTick) });
+    lastTick = now;
+  }, 1);
   const baseline = monitorEventLoopDelay({ resolution: 10 });
   baseline.enable();
   await new Promise(resolve => setTimeout(resolve, 500));
@@ -1168,10 +1187,44 @@ async function smokeActions({ contents, snapshot, click }) {
   await new Promise(resolve => setTimeout(resolve, 500));
   const abortedAt = performance.now();
   controller.abort();
+  attribution.abortCallMs = Math.round((performance.now() - abortedAt) * 10) / 10;
+  attribution.showAt = Math.round(shownAt - attribution.t0);
+  attribution.abortAt = Math.round(abortedAt - attribution.t0);
+  attribution.accessibility = app.isAccessibilitySupportEnabled();
+  attribution.focusedAtAbort = require('electron').BaseWindow.getFocusedWindow()?.getTitle() ?? null;
   assert.equal(await shown, false, 'an aborted dialog never approves');
   const dialogCloseMs = performance.now() - abortedAt;
   delay.disable();
   clearInterval(gapTimer);
+  clearInterval(gapList);
+  gcObserver.disconnect();
+  for (const remove of focusListeners) remove();
+  attribution.windows = BaseWindow.getAllWindows().map(window => ({ title: window.getTitle(), visible: window.isVisible() }));
+  console.log('Execution dialog attribution', JSON.stringify(attribution));
+  // Logged only: the same window activation without any dialog. The Control Panel is focused away and back.
+  {
+    const panel = BaseWindow.getAllWindows().find(window => window.getTitle() === 'Jarvis Control Panel' && window.isVisible());
+    const other = BaseWindow.getAllWindows().find(window => window !== panel && window.isVisible());
+    const activations = [];
+    if (panel && other) {
+      for (let i = 0; i < 5; i++) {
+        other.focus();
+        await new Promise(resolve => setTimeout(resolve, 150));
+        let worst = 0;
+        let last = performance.now();
+        const timer = setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - last); last = now; }, 1);
+        const focused = new Promise(resolve => panel.once('focus', resolve));
+        const started = performance.now();
+        panel.focus();
+        await Promise.race([focused, new Promise(resolve => setTimeout(resolve, 300))]);
+        const focusMs = performance.now() - started;
+        await new Promise(resolve => setTimeout(resolve, 150));
+        clearInterval(timer);
+        activations.push({ focusMs: Math.round(focusMs), worstGapMs: Math.round(worst) });
+      }
+    }
+    console.log('Execution activation control', JSON.stringify({ windows: [panel?.getTitle(), other?.getTitle()], activations }));
+  }
   const stall = `largest gap ${Math.round(gap.ms)} ms starting ${Math.round(gap.atMs)} ms after show`;
   const dialogP99 = delay.percentile(99) / 1e6;
   const dialogMax = delay.max / 1e6;

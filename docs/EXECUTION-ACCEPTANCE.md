@@ -181,3 +181,53 @@ Hosted Windows CI ([run 49417959152](https://github.com/justahmed06/Jarvis/actio
 
 The local production audit could not reach the registry (connection reset), so the CI audit is the audit evidence for this commit.
 
+## AC-E11 dialog teardown investigation (15 December 2026, from `e8cd2c0`)
+
+**Question:** do the intermittent stalls of 55 and 70 ms come from production dialog teardown, or from the test instrumentation?
+
+**Answer:** neither, as a defect. Closing the dialog hands Windows activation back to a Jarvis window on the main thread, which typically costs 20–40 ms. The outliers above 50 ms coincide with desktop-wide main-thread stalls that, in the same campaign, also failed the dialog-free Vision AC2 and audio checks.
+
+No production code changed. Thresholds, measurement windows (teardown included), audio buffering and privacy assertions are all unchanged.
+
+### Evidence
+
+Committed in `experiments/execution-spike/results/ac-e11/`. Probe: `experiments/execution-spike/teardown-probe.cjs`.
+
+| Step | Finding |
+|---|---|
+| Instrumentation | The 55 and 70 ms failures happened before any extra timer existed, with only the original `monitorEventLoopDelay`. That monitor records the full interval between 10 ms timer callbacks at Windows' roughly 15.6 ms timer granularity, giving 31–37 samples per window, so p99 equals the single largest stall. The asserted measurement is unchanged. The added timers are logging only. |
+| Garbage collection | `PerformanceObserver('gc')` recorded **0** collections in either window, across 8 runs. |
+| The abort call | `controller.abort()` returns in **0.2–0.5 ms**. Electron's close is asynchronous. |
+| Location of the stall | In 7 of 8 runs the largest gap began at the abort millisecond (23–43 ms). The next-largest gaps (15–25 ms) follow the dialog opening. |
+| Activation | The Control Panel blurs when the dialog opens and receives `focus` when the dialog closes. The gap ends as `focus` is emitted: for example, a 37 ms gap from 1010 to 1047, with focus at 1048. Chromium accessibility was off. |
+| Isolated dialog (25 trials per condition) | Production `showApproval` in a bare Electron app: no dialog, aborted dialog, and aborted dialog with a focused window. **0/75 gaps reached 50 ms**; the worst was 21 ms. The dialog's own teardown is cheap. |
+| Activation control in the smoke, without any dialog | Focusing the Control Panel away and back gives gaps of 15–22 ms (10 activations). That is the same order as a typical dialog teardown. |
+| Desktop-wide stalls | The three committed investigation batches hold 15 runs, of which 6 failed. Five of those failures were in dialog-free phases that run before Execution: Vision AC2 three times and audio continuity twice, one of them with an 80 ms paced-audio gap. One was in the Execution phase: a Stop close of 261 ms against a 250 ms limit. A further 11 attribution runs (8 for garbage collection and abort timing, 3 for accessibility and focus) all passed. Their measurements are quoted above, but their logs were overwritten by later batches. This desktop runs several window-observing programs: desktop AI and computer-use agents, Copilot, and PresentMon. |
+
+### Correction
+
+None in production. The stall is Windows handing activation back to a Jarvis window after the consent dialog closes. A consent dialog must take the foreground, and returning it is inherent to a modal-free native dialog. The available production levers would all weaken guarantees:
+- parenting the dialog would reopen review P1-02
+- not closing it on abort would break revocation
+- a renderer-drawn dialog would break main-owned approval
+
+The smallest justified change is therefore attribution, and it is made in the test tooling only. The smoke logs the following alongside every Execution result, so a failing run keeps its cause:
+- garbage collections
+- gaps over 15 ms
+- focus and blur events
+- the duration of the abort call
+- the dialog-free activation control
+
+### Controlled repeatability
+
+`node scripts/desktop-smoke-repeat.cjs 10 20` (EliteBook, standard user, CPU busy 12–20 % before each run): **10/10 consecutive passes**.
+- Dialog p99: 19–36 ms (no-dialog baseline 16–26 ms)
+- Gemini-cancel close: 28–83 ms
+- Stop close: 27–95 ms
+- Abort close: 15–65 ms
+- The largest gap fell at teardown in 6 of 10 runs
+
+Every audio, Vision and AC7 privacy assertion held.
+
+The failing runs above are kept as evidence, so the target was met without discarding results. Isolated outliers remain possible on this desktop, and they arise from the environment, not from the Execution code.
+

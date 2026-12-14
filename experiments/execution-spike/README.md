@@ -47,3 +47,7 @@ node experiments\execution-spike\live-probe.mjs            # requires GEMINI_LIV
 $env:JARVIS_PROBE_MACHINE='label'; node experiments\execution-spike\launch-probe.mjs
 node_modules\electron\dist\electron.exe experiments\execution-spike\dialog-probe.cjs
 ```
+
+## AC-E11 teardown attribution (15 December 2026)
+
+`npx electron experiments/execution-spike/teardown-probe.cjs [trials]` measures main-thread gaps around the production `showApproval` with no dialog, an aborted dialog, and an aborted dialog with a focused window. `results/ac-e11/` holds its output and the summaries of every controlled smoke batch, failures included. The analysis is in `docs/EXECUTION-ACCEPTANCE.md`.
